@@ -1,5 +1,5 @@
 @echo off
-title Nayaxa AI Platform - Dev Launcher
+title Nayaxa AI Platform - Dev Environment
 color 0b
 
 echo ========================================================
@@ -44,19 +44,18 @@ if not exist "%~dp0Frontend\node_modules" (
 
 echo.
 echo ========================================================
-echo   MENJALANKAN SERVICE NAYAXA...
-echo   1. Backend Engine : http://localhost:6001
-echo   2. Frontend Chat  : http://localhost:5173
+echo   MENJALANKAN LAYANAN DALAM 1 JENDELA CMD (RAM HEMAT)
+echo   [ENGINE]   Backend Engine : http://localhost:6001
+echo   [FRONTEND] Chat Web UI    : http://localhost:5173
 echo ========================================================
 echo.
 
-:: Menjalankan Backend Engine di jendela terpisah
-start "Nayaxa Engine (Port 6001)" cmd /k "cd /d "%~dp0Backend" && npm.cmd start"
+cd /d "%~dp0"
 
-:: Menjalankan Frontend Chat di jendela terpisah
-start "Nayaxa Chat UI (Port 5173)" cmd /k "cd /d "%~dp0Frontend" && npm.cmd run dev"
+:: Menjalankan Backend dan Frontend di jendela yang sama menggunakan concurrently
+call npx.cmd concurrently -n "ENGINE,FRONTEND" -c "green,cyan" ^
+  "cd /d \"%~dp0Backend\" && npm.cmd start" ^
+  "cd /d \"%~dp0Frontend\" && npm.cmd run dev"
 
-echo [SELESAI] Seluruh layanan Nayaxa AI sedang berjalan di jendela masing-masing.
-echo Anda dapat menutup jendela launcher ini jika sudah tidak diperlukan.
 echo.
 pause
