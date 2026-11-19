@@ -80,6 +80,67 @@ const TableWithCopy = ({ children }: { children: React.ReactNode }) => {
   );
 };
 
+const WebSourceCircle = ({ url, title }: { url: string; title?: string }) => {
+  const [imgError, setImgError] = useState(false);
+
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname.replace(/^www\./, '');
+  } catch (e) {
+    hostname = url || 'web';
+  }
+
+  const faviconUrl = `https://www.google.com/s2/favicons?domain=${hostname}&sz=64`;
+  const initial = (hostname || title || 'W').charAt(0).toUpperCase();
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title ? `${title} (${hostname})` : hostname}
+      className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-white border border-slate-200 hover:border-indigo-500 hover:ring-2 hover:ring-indigo-100 shadow-xs hover:scale-110 transition-all overflow-hidden align-middle mx-0.5 group shrink-0 no-underline cursor-pointer"
+    >
+      {!imgError ? (
+        <img
+          src={faviconUrl}
+          alt={title || hostname}
+          className="w-3.5 h-3.5 object-contain"
+          onError={() => setImgError(true)}
+          loading="lazy"
+        />
+      ) : (
+        <span className="text-[10px] font-bold text-slate-600 group-hover:text-indigo-600">
+          {initial}
+        </span>
+      )}
+    </a>
+  );
+};
+
+const chatMarkdownComponents = {
+  table({ children }: any) {
+    return <TableWithCopy>{children}</TableWithCopy>;
+  },
+  a({ href, children, title }: any) {
+    const text = String(children || '').trim();
+    if (text === '●' || text === '○' || text === '•' || text === '0' || text === 'O') {
+      return <WebSourceCircle url={href || '#'} title={title || ''} />;
+    }
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={title}
+        className="text-blue-600 hover:text-blue-700 font-medium no-underline hover:underline inline-flex items-center gap-0.5"
+      >
+        {children}
+      </a>
+    );
+  }
+};
+
 export default function Chat() {
   const { currentUser, setCurrentUser, logout } = useAuth();
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -739,7 +800,7 @@ export default function Chat() {
                         const id = part.match(/\[NAYAXA_PROPOSAL:([^\]]+)\]/)?.[1] || '';
                         return <CodeProposalReview key={index} proposalId={id} api={api} />;
                       }
-                      return <ReactMarkdown key={index} remarkPlugins={[remarkGfm]} components={{ table({ children }) { return <TableWithCopy>{children}</TableWithCopy>; } }}>{part}</ReactMarkdown>;
+                      return <ReactMarkdown key={index} remarkPlugins={[remarkGfm]} components={chatMarkdownComponents}>{part}</ReactMarkdown>;
                     })}
                   </div>
                 </div>
@@ -768,7 +829,7 @@ export default function Chat() {
                   )}
                   {streamingContent ? (
                     <div className="prose prose-slate max-w-none text-slate-700 leading-relaxed font-normal text-[16px] text-justify prose-p:my-1">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ table({ children }) { return <TableWithCopy>{children}</TableWithCopy>; } }}>{streamingContent + '█'}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={chatMarkdownComponents}>{streamingContent + '█'}</ReactMarkdown>
                     </div>
                   ) : (
                     <div className="flex gap-1.5"><div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce"></div><div className="w-2 h-2 bg-indigo-400 rounded-full animate-pulse"></div><div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce"></div></div>

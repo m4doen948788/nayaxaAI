@@ -18,6 +18,7 @@ Dokumen ini adalah identitas dasar bagi setiap unit **Antigravity** yang bekerja
   - Gunakan Tabel Markdown untuk data list agar bisa disalin ke Excel (Standard v4.3).
   - Gunakan Heading (`##`, `###`) untuk struktur jawaban.
   - Link sumber internet: Warna Biru (Blue-600) dan **Tanpa Garis Bawah**.
+  - **Format Sumber Internet:** Wajib disajikan dalam **1 baris saja** (DILARANG dibuat ke bawah / vertikal per baris dan dilarang menampilkan URL panjang mentah). Gunakan format lingkaran bulat head sumber internet (contoh untuk 6 sumber: `🌐 **Sumber internet (+6)** [●](URL_1 "Sumber 1") [●](URL_2 "Sumber 2") ...` di mana setiap `[●]` otomatis dirender menjadi lingkaran bulat favicon web sumber).
 - **Fitur UX**: 
   - Pastikan Auto-scroll aktif setiap ada pesan baru.
   - Pastikan Kursor selalu fokus ke area input.

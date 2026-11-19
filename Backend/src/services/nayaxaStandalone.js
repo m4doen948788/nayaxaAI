@@ -996,7 +996,7 @@ ${dynamicGlossary}`;
             console.log(`[Nayaxa Debug] Scoring completed. Final sorted candidate results: ${finalResults.length}`);
 
             console.log(`[Nayaxa Debug] Bypassing real-time link validations to prevent socket hangs.`);
-            const activeResults = finalResults.slice(0, 4);
+            const activeResults = finalResults.slice(0, 9);
 
             const searchDate = new Date().toLocaleString('id-ID', { 
                 weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', 

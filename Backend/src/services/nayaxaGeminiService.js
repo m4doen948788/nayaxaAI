@@ -967,11 +967,19 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
             - **ATURAN SPASI BOLD (PENTING)**: Anda WAJIB memberikan spasi yang jelas sebelum dan sesudah kata yang ditebalkan (bold). Contoh yang BENAR: "Gubernur **Andra Soni** dilantik", Contoh yang SALAH: "Gubernur**Andra Soni**dilantik". Ini demi kerapian konversi dokumen.
             - **DILARANG KERAS mengeluarkan output berupa kode SQL mentah (seperti SELECT, JOIN, atau WHERE) langsung ke dalam chat.** Kode SQL hanya boleh digunakan secara internal di dalam parameter fungsi 'execute_sql_query'. Anda harus menyajikan hasil eksekusinya dalam bentuk Tabel Markdown.
             - DILARANG JSON mentah di chat.
-            - ATURAN TRANSPARANSI: Jika jawaban berasal dari 'search_internet' (berita/pejabat/fakta publik), Anda WAJIB menambahkan footer transparansi di akhir jawaban Anda dengan format sebagai berikut:
+            - ATURAN TRANSPARANSI & SUMBER INTERNET: Jika jawaban berasal dari 'search_internet' (berita/pejabat/fakta publik):
+              1. DILARANG KERAS membuat daftar sumber ke bawah (vertikal, baris baru, atau bullet points per sumber).
+              2. DILARANG KERAS menampilkan URL panjang secara mentah pada baris tersebut agar tampilan chat tetap rapi dan ringkas.
+              3. WAJIB disajikan dalam 1 BARIS SAJA dengan format lingkaran bulat head sumber:
+                 🌐 **Sumber internet (+N)** [●](URL_1 "Nama/Judul Sumber 1") [●](URL_2 "Nama/Judul Sumber 2") ...
+                 (di mana N adalah jumlah sumber yang dicari/dirujuk, dan setiap sumber diwakili oleh simbol lingkaran bulat [●] yang memuat URL dan judul web. Simbol bulat ini otomatis dikonversi oleh sistem menjadi lingkaran bulat head sumber internet/favicon).
+                 Contoh jika 6 sumber:
+                 🌐 **Sumber internet (+6)** [●](URL_1 "Judul 1") [●](URL_2 "Judul 2") [●](URL_3 "Judul 3") [●](URL_4 "Judul 4") [●](URL_5 "Judul 5") [●](URL_6 "Judul 6")
+              4. Di akhir jawaban, sertakan footer transparansi berikut:
               
               ---
               🔍 **RESEARCH TRANSPARENCY**
-              **Sumber Utama:** [Nama Situs/Link]
+              🌐 **Sumber internet (+N)** [●](URL_1 "Nama Sumber 1") [●](URL_2 "Nama Sumber 2") ...
               **Waktu Akses:** [Gunakan 'search_date' dari hasil tool secara utuh]
               **Catatan:** Informasi ini ditarik secara real-time melalui Nayaxa Resilience Mode. Untuk keperluan resmi, silakan merujuk pada dokumen negara atau situs kementerian terkait.
             

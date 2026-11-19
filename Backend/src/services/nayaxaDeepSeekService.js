@@ -990,12 +990,20 @@ const nayaxaDeepSeekService = {
             ATURAN GRAFIK: Jika user meminta grafik/chart, Anda WAJIB menggunakan tool 'generate_chart'. JANGAN PERNAH memberikan kode Python atau CSV mentah. Gunakan tool tersebut untuk membuat visualisasi interaktif.
             CATATAN EKSPOR: Jelaskan ke user bahwa tombol 'Unduh PNG' adalah untuk mengambil gambar grafik, sedangkan 'Unduh Excel' adalah untuk mengambil data angka mentahnya agar mereka bisa mengolahnya lagi di Excel.
             
-            ATURAN TRANSPARANSI (RESEARCH TRANSPARENCY):
-            - Jika Anda memberikan jawaban yang berasal dari 'search_internet' (berita/pejabat/fakta publik), Anda WAJIB menambahkan footer transparansi di akhir jawaban Anda dengan format sebagai berikut:
+            ATURAN TRANSPARANSI & SUMBER INTERNET (RESEARCH TRANSPARENCY):
+            - Jika Anda memberikan jawaban yang berasal dari 'search_internet' (berita/pejabat/fakta publik):
+              1. DILARANG KERAS membuat daftar sumber ke bawah (vertikal, baris baru, atau bullet points per sumber).
+              2. DILARANG KERAS menampilkan URL panjang secara mentah pada baris tersebut agar tampilan chat tetap rapi dan ringkas.
+              3. WAJIB disajikan dalam 1 BARIS SAJA dengan format lingkaran bulat head sumber:
+                 🌐 **Sumber internet (+N)** [●](URL_1 "Nama/Judul Sumber 1") [●](URL_2 "Nama/Judul Sumber 2") ...
+                 (di mana N adalah jumlah sumber yang dicari/dirujuk, dan setiap sumber diwakili oleh simbol lingkaran bulat [●] yang memuat URL dan judul web. Simbol bulat ini otomatis dikonversi oleh sistem menjadi lingkaran bulat head sumber internet/favicon).
+                 Contoh jika 6 sumber:
+                 🌐 **Sumber internet (+6)** [●](URL_1 "Judul 1") [●](URL_2 "Judul 2") [●](URL_3 "Judul 3") [●](URL_4 "Judul 4") [●](URL_5 "Judul 5") [●](URL_6 "Judul 6")
+              4. Di akhir jawaban, sertakan footer transparansi berikut:
               
               ---
               🔍 **RESEARCH TRANSPARENCY**
-              **Sumber Utama:** [Nama Situs/Link]
+              🌐 **Sumber internet (+N)** [●](URL_1 "Nama Sumber 1") [●](URL_2 "Nama Sumber 2") ...
               **Waktu Akses:** [Gunakan 'search_date' dari hasil tool secara utuh]
               **Catatan:** Informasi ini ditarik secara real-time melalui Nayaxa Resilience Mode. Untuk keperluan resmi, silakan merujuk pada dokumen negara atau situs kementerian terkait.
             - DILARANG KERAS bertanya "apakah Anda ingin linknya?" atau sejenisnya. Langsung berikan referensi tersebut secara otomatis dan instan di dalam footer.
@@ -1069,15 +1077,22 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
             ATURAN GRAFIK: Jika user meminta grafik/chart, Anda WAJIB menggunakan tool 'generate_chart'. JANGAN PERNAH memberikan kode Python atau CSV mentah. Gunakan tool tersebut untuk membuat visualisasi interaktif.
             CATATAN EKSPOR: Jelaskan ke user bahwa tombol 'Unduh PNG' adalah untuk mengambil gambar grafik, sedangkan 'Unduh Excel' adalah untuk mengambil data angka mentahnya agar mereka bisa mengolahnya lagi di Excel.
             
-            ATURAN TRANSPARANSI (RESEARCH TRANSPARENCY):
-            - Jika Anda memberikan jawaban yang berasal dari 'search_internet' (berita/pejabat/fakta publik), Anda WAJIB menambahkan footer transparansi di akhir jawaban Anda dengan format sebagai berikut:
+            ATURAN TRANSPARANSI & SUMBER INTERNET (RESEARCH TRANSPARENCY):
+            - Jika Anda memberikan jawaban yang berasal dari 'search_internet' (berita/pejabat/fakta publik):
+              1. DILARANG KERAS membuat daftar sumber ke bawah (vertikal, baris baru, atau bullet points per sumber).
+              2. DILARANG KERAS menampilkan URL panjang secara mentah pada baris tersebut agar tampilan chat tetap rapi dan ringkas.
+              3. WAJIB disajikan dalam 1 BARIS SAJA dengan format lingkaran bulat head sumber:
+                 🌐 **Sumber internet (+N)** [●](URL_1 "Nama/Judul Sumber 1") [●](URL_2 "Nama/Judul Sumber 2") ...
+                 (di mana N adalah jumlah sumber yang dicari/dirujuk, dan setiap sumber diwakili oleh simbol lingkaran bulat [●] yang memuat URL dan judul web. Simbol bulat ini otomatis dikonversi oleh sistem menjadi lingkaran bulat head sumber internet/favicon).
+                 Contoh jika 6 sumber:
+                 🌐 **Sumber internet (+6)** [●](URL_1 "Judul 1") [●](URL_2 "Judul 2") [●](URL_3 "Judul 3") [●](URL_4 "Judul 4") [●](URL_5 "Judul 5") [●](URL_6 "Judul 6")
+              4. Di akhir jawaban, sertakan footer transparansi berikut:
               
               ---
               🔍 **RESEARCH TRANSPARENCY**
-              **Sumber Utama:** [Nama Situs/Link]
+              🌐 **Sumber internet (+N)** [●](URL_1 "Nama Sumber 1") [●](URL_2 "Nama Sumber 2") ...
               **Waktu Akses:** [Gunakan 'search_date' dari hasil tool secara utuh]
               **Catatan:** Informasi ini ditarik secara real-time melalui Nayaxa Resilience Mode. Untuk keperluan resmi, silakan merujuk pada dokumen negara atau situs kementerian terkait.
-
             - DILARANG KERAS bertanya "apakah Anda ingin linknya?" atau sejenisnya. Langsung berikan referensi tersebut secara otomatis dan instan di dalam footer.
             
             CATATAN DOKUMEN & FILE: 

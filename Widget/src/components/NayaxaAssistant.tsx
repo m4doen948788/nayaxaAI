@@ -16,6 +16,44 @@ interface NayaxaAssistantProps {
   subtitle?: string;
 }
 
+const WebSourceCircle = ({ url, title }: { url: string; title?: string }) => {
+  const [imgError, setImgError] = useState(false);
+
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname.replace(/^www\./, '');
+  } catch (e) {
+    hostname = url || 'web';
+  }
+
+  const faviconUrl = `https://www.google.com/s2/favicons?domain=${hostname}&sz=64`;
+  const initial = (hostname || title || 'W').charAt(0).toUpperCase();
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title ? `${title} (${hostname})` : hostname}
+      className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white border border-slate-200 hover:border-indigo-500 hover:ring-2 hover:ring-indigo-100 shadow-xs hover:scale-110 transition-all overflow-hidden align-middle mx-0.5 group shrink-0 no-underline cursor-pointer"
+    >
+      {!imgError ? (
+        <img
+          src={faviconUrl}
+          alt={title || hostname}
+          className="w-3 h-3 object-contain"
+          onError={() => setImgError(true)}
+          loading="lazy"
+        />
+      ) : (
+        <span className="text-[9px] font-bold text-slate-600 group-hover:text-indigo-600">
+          {initial}
+        </span>
+      )}
+    </a>
+  );
+};
+
 export default function NayaxaAssistant({ 
   baseUrl, 
   apiKey = 'NAYAXA-BAPPERIDA-8888-9999-XXXX',
@@ -476,7 +514,11 @@ export default function NayaxaAssistant({
                 <ReactMarkdown 
                   remarkPlugins={[remarkGfm]}
                   components={{
-                    a: ({ href, children }) => {
+                    a: ({ href, children, title }: any) => {
+                      const text = String(children || '').trim();
+                      if (text === '●' || text === '○' || text === '•' || text === '0' || text === 'O') {
+                        return <WebSourceCircle url={href || '#'} title={title || ''} />;
+                      }
                       const cleanPath = href ? href.toLowerCase().split('?')[0].split('#')[0] : '';
                       const isExcel = cleanPath.endsWith('.xlsx') || cleanPath.endsWith('.xls');
                       if (isExcel) {
@@ -494,7 +536,7 @@ export default function NayaxaAssistant({
                         );
                       }
                       return (
-                        <a href={href} target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:text-indigo-700 underline font-semibold">
+                        <a href={href} target="_blank" rel="noopener noreferrer" title={title} className="text-blue-600 hover:text-blue-700 no-underline hover:underline font-semibold">
                           {children}
                         </a>
                       );
@@ -579,7 +621,11 @@ export default function NayaxaAssistant({
                     <ReactMarkdown 
                       remarkPlugins={[remarkGfm]}
                       components={{
-                        a: ({ href, children }) => {
+                        a: ({ href, children, title }: any) => {
+                          const text = String(children || '').trim();
+                          if (text === '●' || text === '○' || text === '•' || text === '0' || text === 'O') {
+                            return <WebSourceCircle url={href || '#'} title={title || ''} />;
+                          }
                           const cleanPath = href ? href.toLowerCase().split('?')[0].split('#')[0] : '';
                           const isExcel = cleanPath.endsWith('.xlsx') || cleanPath.endsWith('.xls');
                           if (isExcel) {
@@ -597,7 +643,7 @@ export default function NayaxaAssistant({
                             );
                           }
                           return (
-                            <a href={href} target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:text-indigo-700 underline font-semibold">
+                            <a href={href} target="_blank" rel="noopener noreferrer" title={title} className="text-blue-600 hover:text-blue-700 no-underline hover:underline font-semibold">
                               {children}
                             </a>
                           );
