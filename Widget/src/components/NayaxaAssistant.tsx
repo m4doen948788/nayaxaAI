@@ -95,6 +95,9 @@ export default function NayaxaAssistant({
     apiKey
   ); 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const widgetThinkingRef = useRef<HTMLDivElement>(null);
+  const isUserInspectingWidgetThinking = useRef<boolean>(false);
+  const isWidgetThinkingHovered = useRef<boolean>(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -236,7 +239,19 @@ export default function NayaxaAssistant({
     return () => clearInterval(interval);
   }, [isTyping, startTime]);
 
+  // Auto-scroll internal untuk proses berpikir widget
   useEffect(() => {
+    if (widgetThinkingRef.current) {
+      if (!isUserInspectingWidgetThinking.current && !isWidgetThinkingHovered.current) {
+        widgetThinkingRef.current.scrollTop = widgetThinkingRef.current.scrollHeight;
+      }
+    }
+  }, [thought]);
+
+  useEffect(() => {
+    if (isUserInspectingWidgetThinking.current || isWidgetThinkingHovered.current) {
+      return;
+    }
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isTyping, currentSteps, currentResponse]);
 
@@ -289,6 +304,8 @@ export default function NayaxaAssistant({
     
     setIsTyping(true);
     setCurrentSteps([]);
+    isUserInspectingWidgetThinking.current = false;
+    isWidgetThinkingHovered.current = false;
     setThought('');
     setCurrentResponse('');
     setStartTime(Date.now());
@@ -593,8 +610,19 @@ export default function NayaxaAssistant({
                                 <div className="space-y-3 pl-4 border-l-2 border-indigo-100/50 mb-5 mt-2">
                                     {thought && (
                                         <div className="flex gap-3">
-                                          <div className="w-1 bg-indigo-200 rounded-full" />
-                                          <div className="flex-1 text-[11px] leading-relaxed text-slate-500 font-medium italic whitespace-pre-wrap">
+                                          <div className="w-1 bg-indigo-200 rounded-full shrink-0" />
+                                          <div 
+                                            ref={widgetThinkingRef}
+                                            onScroll={(e) => {
+                                              const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+                                              isUserInspectingWidgetThinking.current = scrollHeight - (scrollTop + clientHeight) > 20;
+                                            }}
+                                            onMouseEnter={() => { isWidgetThinkingHovered.current = true; }}
+                                            onMouseLeave={() => { isWidgetThinkingHovered.current = false; }}
+                                            onTouchStart={() => { isWidgetThinkingHovered.current = true; }}
+                                            onTouchEnd={() => { setTimeout(() => { isWidgetThinkingHovered.current = false; }, 1000); }}
+                                            className="max-h-36 overflow-y-auto custom-scrollbar pr-1 flex-1 text-[11px] leading-relaxed text-slate-500 font-medium italic whitespace-pre-wrap"
+                                          >
                                             {thought}
                                             <motion.span
                                               animate={{ opacity: [0, 1, 0] }}

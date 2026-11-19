@@ -182,6 +182,9 @@ export default function Chat() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const thinkingContainerRef = useRef<HTMLDivElement>(null);
+  const isUserInspectingThinking = useRef<boolean>(false);
+  const isThinkingHovered = useRef<boolean>(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -208,11 +211,24 @@ export default function Chat() {
     fetchSessions();
   }, [currentUser?.id]);
 
+  // Auto-scroll internal untuk thinking agar selalu berada di posisi ketikan terakhir
+  useEffect(() => {
+    if (thinkingContainerRef.current) {
+      if (!isUserInspectingThinking.current && !isThinkingHovered.current) {
+        thinkingContainerRef.current.scrollTop = thinkingContainerRef.current.scrollHeight;
+      }
+    }
+  }, [thinkingThought]);
+
+  // Auto-scroll layar utama: utamakan hasil ketikan nayaxa, kecuali jika user sedang menginspeksi thinking
   useEffect(() => {
     if ((messages.length > 0 || isTyping) && scrollContainerRef.current) {
+      if (isUserInspectingThinking.current || isThinkingHovered.current) {
+        return;
+      }
       const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
       const isNearBottom = scrollTop + clientHeight >= scrollHeight - 300;
-      if (isNearBottom || (messages.length > 0 && messages[messages.length - 1].role === 'user')) {
+      if (isNearBottom || (messages.length > 0 && messages[messages.length - 1].role === 'user') || streamingContent) {
         scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
       }
     }
@@ -377,6 +393,8 @@ export default function Chat() {
     setTimeout(() => { scrollRef.current?.scrollIntoView({ behavior: 'smooth' }); }, 100);
     setIsTyping(true);
     setActiveSteps([]);
+    isUserInspectingThinking.current = false;
+    isThinkingHovered.current = false;
     setThinkingBrain('DeepSeek');
     if (abortControllerRef.current) abortControllerRef.current.abort();
     abortControllerRef.current = new AbortController();    try {
@@ -812,9 +830,29 @@ export default function Chat() {
                 <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 text-indigo-600"><Bot size={18} /></div>
                 <div className="bg-slate-50 border border-slate-200 p-5 rounded-3xl rounded-tl-none min-w-[220px] max-w-[90%] shadow-sm">
                   {thinkingThought && (
-                    <div className="mb-4 bg-indigo-50/50 rounded-2xl p-4 border border-indigo-100">
-                        <div className="flex items-center gap-2 mb-2 text-indigo-600 font-bold text-[11px] uppercase tracking-wider"><Sparkles size={12} className="animate-pulse" /> PROSES BERPIKIR NAYAXA</div>
-                        <div className="text-[13px] text-slate-600 italic leading-relaxed whitespace-pre-wrap font-medium">{thinkingThought}<span className="inline-block w-1 h-3 ml-1 bg-indigo-600 animate-pulse" /></div>
+                    <div 
+                      className="mb-4 bg-indigo-50/50 rounded-2xl p-4 border border-indigo-100"
+                      onMouseEnter={() => { isThinkingHovered.current = true; }}
+                      onMouseLeave={() => { isThinkingHovered.current = false; }}
+                      onTouchStart={() => { isThinkingHovered.current = true; }}
+                      onTouchEnd={() => { setTimeout(() => { isThinkingHovered.current = false; }, 1000); }}
+                    >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="flex items-center gap-2 text-indigo-600 font-bold text-[11px] uppercase tracking-wider">
+                            <Sparkles size={12} className="animate-pulse" /> PROSES BERPIKIR NAYAXA
+                          </div>
+                        </div>
+                        <div 
+                          ref={thinkingContainerRef}
+                          onScroll={(e) => {
+                            const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+                            isUserInspectingThinking.current = scrollHeight - (scrollTop + clientHeight) > 25;
+                          }}
+                          className="max-h-48 overflow-y-auto custom-scrollbar pr-2 text-[13px] text-slate-600 italic leading-relaxed whitespace-pre-wrap font-medium"
+                        >
+                          {thinkingThought}
+                          <span className="inline-block w-1 h-3 ml-1 bg-indigo-600 animate-pulse" />
+                        </div>
                     </div>
                   )}
                   {activeSteps.length > 0 && (
