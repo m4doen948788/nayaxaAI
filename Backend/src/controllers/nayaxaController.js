@@ -495,8 +495,13 @@ const nayaxaController = {
             }
 
             // Step callback: fire SSE event for each tool step or thought chunk
-            let isInsideThought = false;
+            let activeThoughtCloseTag = null;
             let tagBuffer = '';
+            const THOUGHT_TAG_PAIRS = [
+                ['<thought>', '</thought>'],
+                ['<thinking>', '</thinking>'],
+                ['<think>', '</think>']
+            ];
             const emitMessageChunk = (text) => {
                 if (!text) return;
                 let cleaned = text;
@@ -519,18 +524,28 @@ const nayaxaController = {
                     tagBuffer += (data.text || '');
 
                     while (tagBuffer.length > 0) {
-                        if (!isInsideThought) {
-                            const openIdx = tagBuffer.indexOf('<thought>');
-                            if (openIdx !== -1) {
-                                const before = tagBuffer.slice(0, openIdx);
+                        if (!activeThoughtCloseTag) {
+                            let earliestIdx = -1;
+                            let matchedPair = null;
+                            const lowerBuf = tagBuffer.toLowerCase();
+                            for (const pair of THOUGHT_TAG_PAIRS) {
+                                const idx = lowerBuf.indexOf(pair[0]);
+                                if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+                                    earliestIdx = idx;
+                                    matchedPair = pair;
+                                }
+                            }
+                            if (matchedPair) {
+                                const before = tagBuffer.slice(0, earliestIdx);
                                 if (before) emitMessageChunk(before);
-                                tagBuffer = tagBuffer.slice(openIdx + '<thought>'.length);
-                                isInsideThought = true;
+                                tagBuffer = tagBuffer.slice(earliestIdx + matchedPair[0].length);
+                                activeThoughtCloseTag = matchedPair[1];
                                 continue;
                             }
-                            // Hold trailing partial '<thought>' prefix if present
+                            // Hold trailing partial opening thought tag if present
                             const lastLt = tagBuffer.lastIndexOf('<');
-                            if (lastLt !== -1 && '<thought>'.startsWith(tagBuffer.slice(lastLt))) {
+                            const tailLower = lastLt !== -1 ? tagBuffer.slice(lastLt).toLowerCase() : '';
+                            if (lastLt !== -1 && THOUGHT_TAG_PAIRS.some(([open]) => open.startsWith(tailLower))) {
                                 const safePart = tagBuffer.slice(0, lastLt);
                                 if (safePart) emitMessageChunk(safePart);
                                 tagBuffer = tagBuffer.slice(lastLt);
@@ -539,17 +554,18 @@ const nayaxaController = {
                             emitMessageChunk(tagBuffer);
                             tagBuffer = '';
                         } else {
-                            const closeIdx = tagBuffer.indexOf('</thought>');
+                            const closeIdx = tagBuffer.toLowerCase().indexOf(activeThoughtCloseTag);
                             if (closeIdx !== -1) {
                                 const thoughtText = tagBuffer.slice(0, closeIdx);
                                 if (thoughtText) sendEvent('thought', { text: thoughtText });
-                                tagBuffer = tagBuffer.slice(closeIdx + '</thought>'.length);
-                                isInsideThought = false;
+                                tagBuffer = tagBuffer.slice(closeIdx + activeThoughtCloseTag.length);
+                                activeThoughtCloseTag = null;
                                 continue;
                             }
-                            // Hold trailing partial '</thought>' prefix if present
+                            // Hold trailing partial closing thought tag if present
                             const lastLt = tagBuffer.lastIndexOf('<');
-                            if (lastLt !== -1 && '</thought>'.startsWith(tagBuffer.slice(lastLt))) {
+                            const tailLower = lastLt !== -1 ? tagBuffer.slice(lastLt).toLowerCase() : '';
+                            if (lastLt !== -1 && activeThoughtCloseTag.startsWith(tailLower)) {
                                 const safePart = tagBuffer.slice(0, lastLt);
                                 if (safePart) sendEvent('thought', { text: safePart });
                                 tagBuffer = tagBuffer.slice(lastLt);
@@ -623,6 +639,7 @@ const nayaxaController = {
             const contentToSave = (responseText || "")
                 .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
                 .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+                .replace(/<think>[\s\S]*?<\/think>/gi, '')
                 .replace(/\[NAYAXA_CHART\][\s\S]*?\[\/NAYAXA_CHART\]/g, '[Grafik]')
                 .replace(/\[ACTION:REQUEST_LOCATION\]/g, '');
             const safeContentToSave = stripEmoji(contentToSave);
@@ -635,6 +652,7 @@ const nayaxaController = {
             let responseTextString = responseText || "";
             responseTextString = responseTextString.replace(/<thought>[\s\S]*?<\/thought>/gi, '');
             responseTextString = responseTextString.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
+            responseTextString = responseTextString.replace(/<think>[\s\S]*?<\/think>/gi, '');
             responseTextString = responseTextString.replace(/<\|[\s\S]*?\|>/g, '');
             responseTextString = responseTextString.replace(/<[\s\S]*?DSML[\s\S]*?>/gi, '');
             responseTextString = responseTextString.replace(/<[\s\S]*?function_calls[\s\S]*?>/gi, '');

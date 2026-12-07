@@ -1637,8 +1637,11 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                 if (lastFinishReason === 'stop' && toolCalls.filter(tc => tc && tc.function.name).length === 0) break;
             }
 
-            // CLEANUP: Remove DSML tags and internal tool-calling leaks
+            // CLEANUP: Remove thought/thinking tags, DSML tags, and internal tool-calling leaks
             let text = messageContent || "";
+            text = text.replace(/<thought>[\s\S]*?<\/thought>/gi, '');
+            text = text.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
+            text = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
             text = text.replace(/<\|[\s\S]*?\|>/g, ''); // Remove <|...|>
             text = text.replace(/<[\s\S]*?DSML[\s\S]*?>/gi, ''); // Remove DSML tags
             text = text.replace(/<[\s\S]*?function_calls[\s\S]*?>/gi, ''); // Remove function_calls tags
