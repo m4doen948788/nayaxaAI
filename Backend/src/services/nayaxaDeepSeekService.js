@@ -11,6 +11,7 @@ const knowledgeTool = require('./knowledgeTool');
 const codeAgent = require('./codeAgentService');
 const nayaxaPromptService = require('./nayaxaPromptService');
 const docxTableUpdater = require('./docxTableUpdater');
+const pptxService = require('./pptxService');
 
 const _keyCache = { data: null, ts: 0, ttl: 120000 }; // 2 minutes cache
 
@@ -47,8 +48,18 @@ const getApiKey = async (excludeKey = null) => {
 };
 
 const toolFunctions = {
-    search_internet: async ({ query }) => {
+    search_internet: async ({ query }, { onStepCallback } = {}) => {
         const jsonResult = await nayaxaStandalone.searchInternet(query);
+        if (onStepCallback && jsonResult?.success && Array.isArray(jsonResult.results) && jsonResult.results.length > 0) {
+            const sources = nayaxaStandalone.extractSearchSources(jsonResult.results);
+            if (sources.length > 0) {
+                onStepCallback({
+                    icon: '🌐',
+                    label: `Membaca ${sources.length} sumber internet...`,
+                    sources
+                });
+            }
+        }
         return { internet_result: jsonResult };
     },
     get_nearby_places: async ({ lat, lng, category }) => {
@@ -1201,6 +1212,7 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                 // We apply Hashing, Caching & RAG only for documents
                 const isDoc = isExcel || isCSV || extension === 'xlsx' || extension === 'xls' || extension === 'csv' ||
                               mimeType?.includes('wordprocessingml') || mimeType?.includes('msword') || extension === 'docx' || extension === 'doc' ||
+                              pptxService.isPptxFile(mimeType, extension) ||
                               mimeType?.includes('pdf') || extension === 'pdf' || extension === 'txt' || mimeType?.includes('text/plain');
 
                 if (isDoc) {
@@ -1262,6 +1274,9 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                                 if (onStepCallback) onStepCallback({ icon: '📝', label: `Membaca dokumen Word...` });
                                 const wordResult = await mammoth.convertToHtml({ buffer });
                                 extractedText = wordResult.value.replace(/<img[^>]*>/g, '[Gambar]');
+                            } else if (pptxService.isPptxFile(mimeType, extension)) {
+                                if (onStepCallback) onStepCallback({ icon: '📊', label: `Membaca slide presentasi PowerPoint...` });
+                                extractedText = await pptxService.extractTextFromBuffer(buffer);
                             } else if (mimeType?.includes('pdf') || extension === 'pdf') {
                                 if (onStepCallback) onStepCallback({ icon: '📄', label: `Membaca dokumen PDF...` });
                                 const pdfParser = typeof pdf === 'function' ? pdf : pdf.default;

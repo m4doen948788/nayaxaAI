@@ -114,15 +114,25 @@ const nayaxaRoutingService = {
         let isHighLogicOrLegalTask = /aturan|hukum|regulasi|permendagri|perpres|uu|undang|perda|permen|sk|pasal|sanksi|legal|analisis|buatkan dokumen|draft|concept|drafting|analisis logika/i.test(message);
 
         // Define Execution Closures
-        const executeGemini = async (type = 'Gemini Free', isFallback = false, customTools = null, customMessage = null) => {
-            console.log(`[Routing] Executing Gemini (${type})${isFallback ? ' as Fallback' : ''}`);
+        const buildCallback = (silentMessage) => {
+            if (!silentMessage || !onStepCallback) return onStepCallback;
+            return (data) => {
+                if (data && data.type !== 'message_chunk') {
+                    onStepCallback(data);
+                }
+            };
+        };
+
+        const executeGemini = async (type = 'Gemini Free', isFallback = false, customTools = null, customMessage = null, silentMessage = false) => {
+            console.log(`[Routing] Executing Gemini (${type})${isFallback ? ' as Fallback' : ''}${silentMessage ? ' [Silent]' : ''}`);
+            const cb = buildCallback(silentMessage);
             try {
                 return {
                     brain: isFallback ? `Gemini (${type} Fallback)` : `Gemini (${type})`,
                     text: await nayaxaGemini.chatWithNayaxa(
                         customMessage || message, attachmentList, instansi_id, month, year, history, user_name, profil_id, 
                         blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                        userProfile, lastActivityContext, !!coding_mode, activeSessionId, onStepCallback, signal, type, customTools
+                        userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, type, customTools
                     )
                 };
             } catch (err) {
@@ -133,7 +143,7 @@ const nayaxaRoutingService = {
                         text: await nayaxaGemini.chatWithNayaxa(
                             customMessage || message, attachmentList, instansi_id, month, year, history, user_name, profil_id, 
                             blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                            userProfile, lastActivityContext, !!coding_mode, activeSessionId, onStepCallback, signal, 'Gemini Free', customTools
+                            userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, 'Gemini Free', customTools
                         )
                     };
                 }
@@ -141,8 +151,9 @@ const nayaxaRoutingService = {
             }
         };
 
-        const executeDeepSeek = async (isFallback = false, customTools = null, customMessage = null) => {
-            console.log(`[Routing] Executing DeepSeek Paid${isFallback ? ' as Fallback' : ''}`);
+        const executeDeepSeek = async (isFallback = false, customTools = null, customMessage = null, silentMessage = false) => {
+            console.log(`[Routing] Executing DeepSeek Paid${isFallback ? ' as Fallback' : ''}${silentMessage ? ' [Silent]' : ''}`);
+            const cb = buildCallback(silentMessage);
             // Clean up attachment context for DeepSeek (it doesn't support images directly)
             const textOnlyAttachments = attachmentList.filter(f => !f.mimeType?.includes('image'));
             return {
@@ -150,7 +161,7 @@ const nayaxaRoutingService = {
                 text: await nayaxaDeepSeek.chatWithNayaxa(
                     customMessage || message, textOnlyAttachments, instansi_id, month, year, history, user_name, profil_id, 
                     blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                    userProfile, lastActivityContext, !!coding_mode, activeSessionId, onStepCallback, signal, customTools
+                    userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, customTools
                 )
             };
         };
@@ -217,9 +228,10 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             }];
         };
 
-        // Agent Executors
+        // Agent Executors (silentMessage = true so intermediate drafts never leak into chat bubble)
         const executeSqlAgent = async (userQuery) => {
             console.log('[Routing] Delegating to SQL Analyst Agent...');
+            if (onStepCallback) onStepCallback({ icon: '📊', label: 'SQL Analyst Agent mengumpulkan data...' });
             const originalMsg = message;
             const originalSnippet = personaPromptSnippet;
             
@@ -231,13 +243,13 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             let res;
             if (isDeepSeekEnabled) {
                 try {
-                    res = await executeDeepSeek(false, sqlTools);
+                    res = await executeDeepSeek(false, sqlTools, null, true);
                 } catch (err) {
                     console.warn('[Routing] SQL Agent on DeepSeek failed, trying Gemini...', err.message);
                 }
             }
             if (!res || !res.text) {
-                res = await executeGemini('Gemini Paid', false, geminiSqlTools);
+                res = await executeGemini('Gemini Paid', false, geminiSqlTools, null, true);
             }
             
             message = originalMsg;
@@ -247,6 +259,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
 
         const executeLegalAgent = async (userQuery) => {
             console.log('[Routing] Delegating to Legal Auditor Agent...');
+            if (onStepCallback) onStepCallback({ icon: '⚖️', label: 'Legal Auditor Agent meninjau dokumen/regulasi...' });
             const originalMsg = message;
             const originalSnippet = personaPromptSnippet;
             
@@ -258,13 +271,13 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             let res;
             if (isDeepSeekEnabled) {
                 try {
-                    res = await executeDeepSeek(false, legalTools);
+                    res = await executeDeepSeek(false, legalTools, null, true);
                 } catch (err) {
                     console.warn('[Routing] Legal Agent on DeepSeek failed, trying Gemini...', err.message);
                 }
             }
             if (!res || !res.text) {
-                res = await executeGemini('Gemini Paid', false, geminiLegalTools);
+                res = await executeGemini('Gemini Paid', false, geminiLegalTools, null, true);
             }
             
             message = originalMsg;
@@ -274,6 +287,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
 
         const executeDocAgent = async (userQuery, dataContext) => {
             console.log('[Routing] Delegating to Document Designer Agent...');
+            if (onStepCallback) onStepCallback({ icon: '📄', label: 'Document Designer Agent menyiapkan dokumen...' });
             const originalMsg = message;
             const originalSnippet = personaPromptSnippet;
             
@@ -285,13 +299,13 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             let res;
             if (isDeepSeekEnabled) {
                 try {
-                    res = await executeDeepSeek(false, docTools);
+                    res = await executeDeepSeek(false, docTools, null, true);
                 } catch (err) {
                     console.warn('[Routing] Document Agent on DeepSeek failed, trying Gemini...', err.message);
                 }
             }
             if (!res || !res.text) {
-                res = await executeGemini('Gemini Paid', false, geminiDocTools);
+                res = await executeGemini('Gemini Paid', false, geminiDocTools, null, true);
             }
             
             message = originalMsg;
@@ -324,6 +338,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             }
         }
 
+        const routeResult = await (async () => {
         // --- VISUAL TASK ROUTING: If images or scanned PDFs are present, handle them immediately ---
         if (hasScannedPdf || hasImages) {
             const visualType = hasScannedPdf ? 'Scanned PDF' : 'Images';
@@ -333,9 +348,9 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             if (isBudgetTask) {
                 console.log('[Routing] Budget task with visual data. Using Gemini Paid (Eyes) -> DeepSeek Paid (Brain).');
                 try {
-                    // 1. MATA (Gemini): Extract text/vision
+                    // 1. MATA (Gemini): Extract text/vision (silent so raw OCR doesn't stream to chat bubble)
                     const visionPrompt = "Ekstrak seluruh teks dan data tabel dari dokumen/gambar ini secara sangat mendetail. Jangan berikan analisis, cukup berikan data mentah hasil pembacaan Anda.";
-                    const visionResult = await executeGemini('Gemini Paid', false, null, visionPrompt);
+                    const visionResult = await executeGemini('Gemini Paid', false, null, visionPrompt, true);
                     
                     // 2. OTAK (DeepSeek): Analyze
                     console.log('[Routing] Vision extraction complete. Passing to DeepSeek Brain...');
@@ -547,6 +562,17 @@ ATURAN SALAM: Saat menyapa, gunakan salam yang sesuai jam pada WAKTU AKTIF: 04:0
             // Absolute safety net
             return await executeGemini('Gemini Free', true);
         }
+        })();
+
+        // Auto-save hasil perintah dokumen ke Knowledge Base dokumen (nayaxa_file_insights) secara non-blocking
+        if (attachmentList && attachmentList.length > 0 && routeResult && routeResult.text && activeSessionId !== 'consolidation') {
+            const nayaxaMindService = require('./nayaxaMindService');
+            nayaxaMindService.saveInsightsFromAttachments(attachmentList, message, routeResult.text).catch((err) => {
+                console.warn('[Routing] Auto-save document insight failed:', err.message);
+            });
+        }
+
+        return routeResult;
     },
 
     /**

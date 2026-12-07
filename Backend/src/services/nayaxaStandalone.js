@@ -1023,6 +1023,31 @@ ${dynamicGlossary}`;
             });
             return { success: false, search_date: searchDate, error: "Gangguan koneksi internet atau parsing pencarian pada server Nayaxa." };
         }
+    },
+
+    /**
+     * Extract unique domain initials from search results for UI stacked avatars.
+     */
+    extractSearchSources: (results) => {
+        if (!Array.isArray(results)) return [];
+        const seen = new Set();
+        const sources = [];
+        for (const item of results) {
+            if (!item || !item.link) continue;
+            try {
+                const host = new URL(item.link).hostname.replace(/^www\./i, '');
+                if (!host || seen.has(host)) continue;
+                seen.add(host);
+                sources.push({
+                    name: host,
+                    initial: host.charAt(0).toUpperCase(),
+                    link: item.link
+                });
+            } catch {
+                // Ignore invalid URLs
+            }
+        }
+        return sources;
     }
 };
 

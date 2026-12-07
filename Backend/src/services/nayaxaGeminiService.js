@@ -436,8 +436,18 @@ const toolFunctions = {
         const alerts = await nayaxaStandalone.detectAnomalies(instansi_id);
         return alerts;
     },
-    search_internet: async ({ query }) => {
+    search_internet: async ({ query }, { onStepCallback } = {}) => {
         const jsonResult = await nayaxaStandalone.searchInternet(query);
+        if (onStepCallback && jsonResult?.success && Array.isArray(jsonResult.results) && jsonResult.results.length > 0) {
+            const sources = nayaxaStandalone.extractSearchSources(jsonResult.results);
+            if (sources.length > 0) {
+                onStepCallback({
+                    icon: '🌐',
+                    label: `Membaca ${sources.length} sumber internet...`,
+                    sources
+                });
+            }
+        }
         return { internet_result: jsonResult };
     },
     execute_sql_query: async ({ query }) => {
@@ -1067,6 +1077,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     
                     const isDoc = isExcel || isCSV || extension === 'xlsx' || extension === 'xls' || extension === 'csv' ||
                                   mimeType?.includes('wordprocessingml') || mimeType?.includes('msword') || extension === 'docx' || extension === 'doc' ||
+                                  pptxService.isPptxFile(mimeType, extension) ||
                                   mimeType?.includes('pdf') || extension === 'pdf' || extension === 'txt' || mimeType?.includes('text/plain');
 
                     if (isDoc) {
@@ -1112,6 +1123,9 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                                     if (onStepCallback) onStepCallback({ icon: '📝', label: `Membaca dokumen Word...` });
                                     const wordResult = await mammoth.convertToHtml({ buffer });
                                     extractedText = wordResult.value.replace(/<img[^>]*>/g, '[Gambar]');
+                                } else if (pptxService.isPptxFile(mimeType, extension)) {
+                                    if (onStepCallback) onStepCallback({ icon: '📊', label: `Membaca slide presentasi PowerPoint...` });
+                                    extractedText = await pptxService.extractTextFromBuffer(buffer);
                                 } else if (mimeType?.includes('pdf') || extension === 'pdf') {
                                     if (onStepCallback) onStepCallback({ icon: '📄', label: `Membaca dokumen PDF...` });
                                     const pdfParser = typeof pdf === 'function' ? pdf : pdf.default;
@@ -1202,6 +1216,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     const isPDF = mimeType?.includes('pdf') || extension === 'pdf';
                     const isDoc = isExcel || isCSV || extension === 'xlsx' || extension === 'xls' || extension === 'csv' ||
                                   mimeType?.includes('wordprocessingml') || mimeType?.includes('msword') || extension === 'docx' || extension === 'doc' ||
+                                  pptxService.isPptxFile(mimeType, extension) ||
                                   isPDF || extension === 'txt' || mimeType?.includes('text/plain');
                     const isSupportedInline = 
                         mimeType?.startsWith('image/') || 
@@ -1233,6 +1248,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     const isPDF = mimeType?.includes('pdf') || extension === 'pdf';
                     const isDoc = isExcel || isCSV || extension === 'xlsx' || extension === 'xls' || extension === 'csv' ||
                                   mimeType?.includes('wordprocessingml') || mimeType?.includes('msword') || extension === 'docx' || extension === 'doc' ||
+                                  pptxService.isPptxFile(mimeType, extension) ||
                                   isPDF || extension === 'txt' || mimeType?.includes('text/plain');
 
                     const isSupportedInline = 

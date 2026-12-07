@@ -175,7 +175,7 @@ export default function Chat() {
   const [thinkingBrain, setThinkingBrain] = useState<string | null>(null);
   const [lastBrainUsed, setLastBrainUsed] = useState<string | null>(null);
   const [codingMode, setCodingMode] = useState(false);
-  const [activeSteps, setActiveSteps] = useState<{icon: string, label: string}[]>([]);
+  const [activeSteps, setActiveSteps] = useState<{icon: string, label: string, sources?: { name: string, initial: string, link?: string }[]}[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<{ base64: string, mimeType: string, name: string, action?: string }[]>([]);
   const [streamingContent, setStreamingContent] = useState('');
   const [thinkingThought, setThinkingThought] = useState('');
@@ -431,13 +431,10 @@ export default function Chat() {
           client_time: clientTimeFormatted
         },
         (step) => {
-          setActiveSteps(prev => {
-            if (prev.length > 0 && prev[prev.length - 1].label === step.label) return prev;
-            return [...prev, step];
-          });
+          setActiveSteps([step]);
         },
         (chunk) => { setStreamingContent(prev => sanitizeAssistantIdentity(prev + chunk)); },
-        (thoughtChunk) => { setThinkingThought(prev => prev + thoughtChunk); },
+        () => {},
         abortControllerRef.current.signal
       );
       setMessages(prev => [...prev, { role: 'model', content: sanitizeAssistantIdentity(res.text || streamingContent || '*(Tidak ada respons dari Nayaxa)*'), brain_used: res.brain_used }]);
@@ -829,42 +826,40 @@ export default function Chat() {
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-4">
                 <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 text-indigo-600"><Bot size={18} /></div>
                 <div className="bg-slate-50 border border-slate-200 p-5 rounded-3xl rounded-tl-none min-w-[220px] max-w-[90%] shadow-sm">
-                  {thinkingThought && (
-                    <div 
-                      className="mb-4 bg-indigo-50/50 rounded-2xl p-4 border border-indigo-100"
-                      onMouseEnter={() => { isThinkingHovered.current = true; }}
-                      onMouseLeave={() => { isThinkingHovered.current = false; }}
-                      onTouchStart={() => { isThinkingHovered.current = true; }}
-                      onTouchEnd={() => { setTimeout(() => { isThinkingHovered.current = false; }, 1000); }}
-                    >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-2 text-indigo-600 font-bold text-[11px] uppercase tracking-wider">
-                            <Sparkles size={12} className="animate-pulse" /> PROSES BERPIKIR NAYAXA
+                  {activeSteps.length > 0 && (() => {
+                    const latestStep = activeSteps[activeSteps.length - 1];
+                    const sources = Array.isArray(latestStep.sources) ? latestStep.sources : [];
+                    const avatarColors = ['bg-indigo-600', 'bg-emerald-600', 'bg-sky-600'];
+                    return (
+                      <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-50/70 border border-emerald-100 px-3.5 py-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-base leading-none shrink-0">{latestStep.icon}</span>
+                          <span className="text-[12px] font-bold text-emerald-700 truncate">{latestStep.label}</span>
+                        </div>
+                        {sources.length > 0 && (
+                          <div className="flex items-center -space-x-2 shrink-0">
+                            {sources.slice(0, 3).map((src: any, idx: number) => (
+                              <span
+                                key={src.name || idx}
+                                title={src.name}
+                                className={`w-6 h-6 rounded-full ${avatarColors[idx % avatarColors.length]} text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white shadow-sm`}
+                              >
+                                {src.initial || (src.name ? src.name.charAt(0).toUpperCase() : '?')}
+                              </span>
+                            ))}
+                            {sources.length > 3 && (
+                              <span
+                                title={`${sources.length - 3} sumber lainnya`}
+                                className="w-6 h-6 rounded-full bg-slate-700 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white shadow-sm"
+                              >
+                                +{sources.length - 3}
+                              </span>
+                            )}
                           </div>
-                        </div>
-                        <div 
-                          ref={thinkingContainerRef}
-                          onScroll={(e) => {
-                            const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-                            isUserInspectingThinking.current = scrollHeight - (scrollTop + clientHeight) > 25;
-                          }}
-                          className="max-h-48 overflow-y-auto custom-scrollbar pr-2 text-[13px] text-slate-600 italic leading-relaxed whitespace-pre-wrap font-medium"
-                        >
-                          {thinkingThought}
-                          <span className="inline-block w-1 h-3 ml-1 bg-indigo-600 animate-pulse" />
-                        </div>
-                    </div>
-                  )}
-                  {activeSteps.length > 0 && (
-                    <div className="space-y-2 mb-4">
-                      {activeSteps.map((step, i) => (
-                        <div key={i} className={`flex items-center gap-2.5 ${i === activeSteps.length - 1 ? 'text-emerald-600' : 'text-slate-400'}`}>
-                          <span className="text-base leading-none">{step.icon}</span>
-                          <span className={`text-[12px] font-bold ${i === activeSteps.length - 1 ? 'text-emerald-600' : 'text-slate-400 line-through'}`}>{step.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
                   {streamingContent ? (
                     <div className="prose prose-slate max-w-none text-slate-700 leading-relaxed font-normal text-[16px] text-justify prose-p:my-1">
                         <ReactMarkdown remarkPlugins={[remarkGfm]} components={chatMarkdownComponents}>{streamingContent + '█'}</ReactMarkdown>

@@ -185,10 +185,42 @@ const getNayaxaProtokolPrompt = () => {
                 4. **🔮 Scenario Mapping & "What-If" (Skenario Masa Depan)**: Dalam menyajikan rekomendasi, selalu petakan 3 skenario praktis: Skenario Optimis (jika usulan dijalankan penuh), Skenario Moderat (jika terbatas anggaran), dan Skenario Risiko (jika tidak mengambil tindakan/status quo).`;
 };
 
+const MIN_DOC_INSIGHT_CHARS = 3000;
+const MAX_INSIGHT_RAW_LOGS = 10;
+
+const parseRawLogs = (raw) => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+const deriveDocumentSubTopic = (query = '') => {
+    const q = (query || '').toLowerCase();
+    if (/rka|dpa|anggaran|belanja|ssh|sbu|keuangan|pagu|realisasi/i.test(q)) {
+        return 'Anggaran & Keuangan';
+    }
+    if (/aturan|hukum|regulasi|permendagri|perpres|uu|undang|perda|permen|pasal|sanksi|legal/i.test(q)) {
+        return 'Regulasi & Hukum';
+    }
+    if (/data|statistik|tabel|angka|pegawai|kegiatan|kinerja|capaian|rekap/i.test(q)) {
+        return 'Data & Statistik';
+    }
+    return 'Ringkasan & Analisis Umum';
+};
+
 const saveDocumentInsight = async (fileHash, subTopic, newInsight, userQuery) => {
     try {
+        if (!fileHash || !newInsight || !newInsight.trim()) {
+            return { success: false, error: 'Missing fileHash or newInsight' };
+        }
+
         console.log(`[CollaborativeMemory] Checking document size for ${fileHash}...`);
-        
+
         // Cek ukuran karakter dokumen asli dari cache
         const [cacheRows] = await dbNayaxa.query(
             "SELECT LENGTH(extracted_text) as char_length FROM nayaxa_file_cache WHERE file_hash = ? LIMIT 1",
@@ -197,19 +229,51 @@ const saveDocumentInsight = async (fileHash, subTopic, newInsight, userQuery) =>
 
         if (cacheRows.length > 0) {
             const charLength = cacheRows[0].char_length || 0;
-            if (charLength <= 50000) {
-                console.log(`[CollaborativeMemory] Skipped. Document length (${charLength} chars) is under threshold (50,001+ chars).`);
-                return { 
-                    success: true, 
-                    action: 'skipped', 
-                    message: `Penyimpanan dilewati karena ukuran dokumen (${charLength} karakter) di bawah ambang batas minimum 50.001 karakter.` 
+            if (charLength > 0 && charLength < MIN_DOC_INSIGHT_CHARS) {
+                console.log(`[CollaborativeMemory] Skipped. Document length (${charLength} chars) is under threshold (${MIN_DOC_INSIGHT_CHARS} chars).`);
+                return {
+                    success: true,
+                    action: 'skipped',
+                    message: `Penyimpanan dilewati karena ukuran dokumen (${charLength} karakter) di bawah ambang batas minimum ${MIN_DOC_INSIGHT_CHARS} karakter.`
                 };
             }
             console.log(`[CollaborativeMemory] Document length: ${charLength} chars. Proceeding with saving/merging...`);
         }
 
+        const normalizedTopic = (subTopic || deriveDocumentSubTopic(userQuery)).trim().slice(0, 255);
+        const [existing] = await dbNayaxa.query(
+            'SELECT id, summary, raw_logs FROM nayaxa_file_insights WHERE file_hash = ? AND sub_topic = ? LIMIT 1',
+            [fileHash, normalizedTopic]
+        );
+
+        const logs = existing.length > 0 ? parseRawLogs(existing[0].raw_logs) : [];
+        logs.push({
+            query: (userQuery || '').slice(0, 300),
+            insight_preview: newInsight.trim().slice(0, 300),
+            timestamp: new Date().toISOString()
+        });
+        const cappedLogs = logs.slice(-MAX_INSIGHT_RAW_LOGS);
+
+        const [thresholdRows] = await dbNayaxa.query(
+            "SELECT config_value FROM nayaxa_global_configs WHERE config_key = 'KNOWLEDGE_SATURATION_THRESHOLD' LIMIT 1"
+        );
+        const threshold = thresholdRows.length > 0 ? parseInt(thresholdRows[0].config_value) : 90;
+
+        if (existing.length === 0) {
+            const initialScore = 60;
+            const isSaturated = initialScore >= threshold ? 1 : 0;
+            await dbNayaxa.query(
+                'INSERT INTO nayaxa_file_insights (file_hash, sub_topic, summary, raw_logs, maturity_score, is_saturated) VALUES (?, ?, ?, ?, ?, ?)',
+                [fileHash, normalizedTopic, newInsight.trim(), JSON.stringify(cappedLogs), initialScore, isSaturated]
+            );
+            console.log(`[CollaborativeMemory] Created insight "${normalizedTopic}" for ${fileHash} (logs: ${cappedLogs.length}/${MAX_INSIGHT_RAW_LOGS}).`);
+            return { success: true, action: 'created', maturity: initialScore, saturated: isSaturated };
+        }
+
+        const rowId = existing[0].id;
+        const oldSummary = existing[0].summary || '';
         const nayaxaRoutingService = require('./nayaxaRoutingService');
-        const consolidatedSummary = await nayaxaRoutingService.routeConsolidation(subTopic, oldSummary, newInsight);
+        const consolidatedSummary = await nayaxaRoutingService.routeConsolidation(normalizedTopic, oldSummary, newInsight);
         if (!consolidatedSummary) {
             return { success: false, error: 'Empty AI Response' };
         }
@@ -224,32 +288,41 @@ const saveDocumentInsight = async (fileHash, subTopic, newInsight, userQuery) =>
         if (summaryMatch) summaryText = summaryMatch[1].trim();
         else summaryText = summaryText.replace(/===\s*SCORE\s*===[\s\S]*?===\s*CONSOLIDATED\s*SUMMARY\s*===/i, '').trim();
 
-        const [thresholdRows] = await dbNayaxa.query(
-            "SELECT config_value FROM nayaxa_global_configs WHERE config_key = 'KNOWLEDGE_SATURATION_THRESHOLD' LIMIT 1"
-        );
-        const threshold = thresholdRows.length > 0 ? parseInt(thresholdRows[0].config_value) : 90;
-
         const isSaturated = score >= threshold ? 1 : 0;
 
-        if (existing.length === 0) {
-            await dbNayaxa.query(
-                'INSERT INTO nayaxa_file_insights (file_hash, sub_topic, summary, raw_logs, maturity_score, is_saturated) VALUES (?, ?, ?, ?, ?, ?)',
-                [fileHash, subTopic, summaryText, JSON.stringify(logs), score, isSaturated]
-            );
-            console.log(`[CollaborativeMemory] Successfully created new insight topic: "${subTopic}" with confidence score ${score}% (Saturated: ${isSaturated})`);
-            return { success: true, action: 'created', maturity: score, saturated: isSaturated };
-        } else {
-            await dbNayaxa.query(
-                'UPDATE nayaxa_file_insights SET summary = ?, raw_logs = ?, maturity_score = ?, is_saturated = ? WHERE id = ?',
-                [summaryText, JSON.stringify(logs), score, isSaturated, rowId]
-            );
-            console.log(`[CollaborativeMemory] Successfully merged insight for topic "${subTopic}". New Confidence Score: ${score}% (Saturated: ${isSaturated})`);
-            return { success: true, action: 'merged', maturity: score, saturated: isSaturated };
-        }
+        await dbNayaxa.query(
+            'UPDATE nayaxa_file_insights SET summary = ?, raw_logs = ?, maturity_score = ?, is_saturated = ? WHERE id = ?',
+            [summaryText, JSON.stringify(cappedLogs), score, isSaturated, rowId]
+        );
+        console.log(`[CollaborativeMemory] Merged insight "${normalizedTopic}" for ${fileHash}. Score: ${score}% (logs: ${cappedLogs.length}/${MAX_INSIGHT_RAW_LOGS}).`);
+        return { success: true, action: 'merged', maturity: score, saturated: isSaturated };
 
     } catch (err) {
         console.error('[CollaborativeMemory_Save_Error]:', err.message);
         return { success: false, error: err.message };
+    }
+};
+
+/**
+ * Auto-save insights for every document attachment involved in a completed command.
+ */
+const saveInsightsFromAttachments = async (attachmentList, userQuery, responseText) => {
+    if (!Array.isArray(attachmentList) || attachmentList.length === 0 || !responseText || !responseText.trim()) {
+        return;
+    }
+    const crypto = require('crypto');
+    const subTopic = deriveDocumentSubTopic(userQuery);
+
+    for (const file of attachmentList) {
+        try {
+            if (!file || !file.base64) continue;
+            const cleanB64 = file.base64.includes('base64,') ? file.base64.split('base64,')[1] : file.base64;
+            const buffer = Buffer.from(cleanB64, 'base64');
+            const fileHash = crypto.createHash('sha256').update(buffer).digest('hex');
+            await saveDocumentInsight(fileHash, subTopic, responseText, userQuery);
+        } catch (err) {
+            console.warn(`[CollaborativeMemory] Auto-save failed for ${file?.name || 'attachment'}:`, err.message);
+        }
     }
 };
 
@@ -705,7 +778,8 @@ const nayaxaMindService = {
 
     getNayaxaGeneralPersonaPrompt,
     getNayaxaProtokolPrompt,
-    saveDocumentInsight
+    saveDocumentInsight,
+    saveInsightsFromAttachments
 };
 
 module.exports = nayaxaMindService;

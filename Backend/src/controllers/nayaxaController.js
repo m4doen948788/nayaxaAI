@@ -496,55 +496,69 @@ const nayaxaController = {
 
             // Step callback: fire SSE event for each tool step or thought chunk
             let isInsideThought = false;
+            let tagBuffer = '';
+            const emitMessageChunk = (text) => {
+                if (!text) return;
+                let cleaned = text;
+                if (cleaned.includes('<') || cleaned.includes('|') || cleaned.includes('DSML')) {
+                    cleaned = cleaned.replace(/<\|[\s\S]*?\|>/g, '')
+                                     .replace(/<[\s\S]*?DSML[\s\S]*?>/gi, '')
+                                     .replace(/<[\s\S]*?invoke[\s\S]*?>/gi, '')
+                                     .replace(/<[\s\S]*?function_calls[\s\S]*?>/gi, '');
+                }
+                if (isNayaxaDomain) {
+                    cleaned = sanitizeBapperidaAssistant(cleaned);
+                }
+                if (cleaned) sendEvent('message', { text: cleaned });
+            };
+
             const onStepCallback = (data) => {
                 if (data.type === 'thought') {
                     sendEvent('thought', { text: data.text });
                 } else if (data.type === 'message_chunk') {
-                    let chunk = data.text;
-                    
-                    // --- NARRATIVE REDIRECTION ---
-                    // If chunk contains <thought> or we are inside a manual thought block
-                    if (chunk.includes('<thought>')) {
-                        isInsideThought = true;
-                        const [before, after] = chunk.split('<thought>');
-                        if (before) sendEvent('message', { text: before });
-                        if (after) {
-                             if (after.includes('</thought>')) {
-                                 const [thoughtText, remaining] = after.split('</thought>');
-                                 sendEvent('thought', { text: thoughtText });
-                                 isInsideThought = false;
-                                 if (remaining) onStepCallback({ type: 'message_chunk', text: remaining });
-                             } else {
-                                 sendEvent('thought', { text: after });
-                             }
-                        }
-                        return;
-                    }
-                    
-                    if (isInsideThought) {
-                        if (chunk.includes('</thought>')) {
-                            const [thoughtText, remaining] = chunk.split('</thought>');
-                            sendEvent('thought', { text: thoughtText });
-                            isInsideThought = false;
-                            if (remaining) onStepCallback({ type: 'message_chunk', text: remaining });
-                        } else {
-                            sendEvent('thought', { text: chunk });
-                        }
-                        return;
-                    }
+                    tagBuffer += (data.text || '');
 
-                    // --- REAL-TIME STREAMING FILTER ---
-                    // Strip technical leaks immediately before sending to frontend
-                    if (chunk.includes('<') || chunk.includes('|') || chunk.includes('DSML')) {
-                        chunk = chunk.replace(/<\|[\s\S]*?\|>/g, '')
-                                     .replace(/<[\s\S]*?DSML[\s\S]*?>/gi, '')
-                                     .replace(/<[\s\S]*?invoke[\s\S]*?>/gi, '')
-                                     .replace(/<[\s\S]*?function_calls[\s\S]*?>/gi, '');
+                    while (tagBuffer.length > 0) {
+                        if (!isInsideThought) {
+                            const openIdx = tagBuffer.indexOf('<thought>');
+                            if (openIdx !== -1) {
+                                const before = tagBuffer.slice(0, openIdx);
+                                if (before) emitMessageChunk(before);
+                                tagBuffer = tagBuffer.slice(openIdx + '<thought>'.length);
+                                isInsideThought = true;
+                                continue;
+                            }
+                            // Hold trailing partial '<thought>' prefix if present
+                            const lastLt = tagBuffer.lastIndexOf('<');
+                            if (lastLt !== -1 && '<thought>'.startsWith(tagBuffer.slice(lastLt))) {
+                                const safePart = tagBuffer.slice(0, lastLt);
+                                if (safePart) emitMessageChunk(safePart);
+                                tagBuffer = tagBuffer.slice(lastLt);
+                                break;
+                            }
+                            emitMessageChunk(tagBuffer);
+                            tagBuffer = '';
+                        } else {
+                            const closeIdx = tagBuffer.indexOf('</thought>');
+                            if (closeIdx !== -1) {
+                                const thoughtText = tagBuffer.slice(0, closeIdx);
+                                if (thoughtText) sendEvent('thought', { text: thoughtText });
+                                tagBuffer = tagBuffer.slice(closeIdx + '</thought>'.length);
+                                isInsideThought = false;
+                                continue;
+                            }
+                            // Hold trailing partial '</thought>' prefix if present
+                            const lastLt = tagBuffer.lastIndexOf('<');
+                            if (lastLt !== -1 && '</thought>'.startsWith(tagBuffer.slice(lastLt))) {
+                                const safePart = tagBuffer.slice(0, lastLt);
+                                if (safePart) sendEvent('thought', { text: safePart });
+                                tagBuffer = tagBuffer.slice(lastLt);
+                                break;
+                            }
+                            sendEvent('thought', { text: tagBuffer });
+                            tagBuffer = '';
+                        }
                     }
-                    if (isNayaxaDomain) {
-                        chunk = sanitizeBapperidaAssistant(chunk);
-                    }
-                    if (chunk) sendEvent('message', { text: chunk });
                 } else {
                     sendEvent('step', data);
                 }

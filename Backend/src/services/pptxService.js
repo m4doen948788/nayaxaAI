@@ -1,4 +1,5 @@
 const PptxGenJS = require("pptxgenjs");
+const JSZip = require("jszip");
 const path = require("path");
 const fs = require("fs");
 
@@ -155,6 +156,78 @@ class PptxService {
                 valign: "top", lineSpacing: 22
             });
         }
+    }
+
+    /**
+     * Check whether a file is a PPTX presentation based on MIME type or extension.
+     */
+    isPptxFile(mimeType = "", extension = "") {
+        return (
+            (mimeType && (mimeType.includes("presentationml") || mimeType.includes("powerpoint"))) ||
+            extension === "pptx"
+        );
+    }
+
+    /**
+     * Extract readable slide and speaker-note text from a .pptx Buffer.
+     */
+    async extractTextFromBuffer(buffer) {
+        const zip = await JSZip.loadAsync(buffer);
+        const slideRegex = /^ppt\/slides\/slide(\d+)\.xml$/i;
+        const slideEntries = Object.keys(zip.files)
+            .map((name) => {
+                const match = name.match(slideRegex);
+                return match ? { name, num: parseInt(match[1], 10) } : null;
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.num - b.num);
+
+        if (slideEntries.length === 0) {
+            return "";
+        }
+
+        const decodeXml = (str) =>
+            str
+                .replace(/&amp;/g, "&")
+                .replace(/&lt;/g, "<")
+                .replace(/&gt;/g, ">")
+                .replace(/&quot;/g, '"')
+                .replace(/&apos;/g, "'");
+
+        const extractXmlParagraphs = (xml) => {
+            const paragraphs = [];
+            const pMatches = xml.match(/<a:p\b[\s\S]*?<\/a:p>/g) || [];
+            for (const pXml of pMatches) {
+                const textMatches = pXml.match(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g) || [];
+                const line = textMatches
+                    .map((t) => decodeXml(t.replace(/<[^>]+>/g, "")))
+                    .join("")
+                    .trim();
+                if (line) paragraphs.push(line);
+            }
+            return paragraphs;
+        };
+
+        const output = [];
+        for (const entry of slideEntries) {
+            const slideXml = await zip.files[entry.name].async("string");
+            const lines = extractXmlParagraphs(slideXml);
+
+            const notePath = `ppt/notesSlides/notesSlide${entry.num}.xml`;
+            if (zip.files[notePath]) {
+                const noteXml = await zip.files[notePath].async("string");
+                const noteLines = extractXmlParagraphs(noteXml).filter((l) => l !== String(entry.num));
+                if (noteLines.length > 0) {
+                    lines.push(`[Catatan Pembicara]: ${noteLines.join(" ")}`);
+                }
+            }
+
+            if (lines.length > 0) {
+                output.push(`--- Slide ${entry.num} ---\n${lines.join("\n")}`);
+            }
+        }
+
+        return output.join("\n\n").trim();
     }
 }
 
