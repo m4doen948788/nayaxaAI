@@ -73,6 +73,25 @@ const getApiKey = async (excludeKeys = null, preferredType = null) => {
 
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
+/**
+ * Extract only visible (non-thought) text from a Gemini response or stream chunk.
+ * @google/generative-ai's .text() concatenates native `part.thought === true` parts.
+ */
+const extractVisibleText = (item) => {
+    const parts = item?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+        return parts
+            .filter(p => p && p.text && !p.thought)
+            .map(p => p.text)
+            .join('');
+    }
+    try {
+        return typeof item?.text === 'function' ? item.text() : '';
+    } catch {
+        return '';
+    }
+};
+
 const nayaxaTools = [{
     functionDeclarations: [
         {
@@ -735,7 +754,7 @@ const generateMasterSummaryInBackground = async (fileHash, fileName, extractedTe
         ${extractedText.substring(0, 30000)}`;
 
         const result = await model.generateContent(prompt);
-        const masterSummary = result.response.text();
+        const masterSummary = extractVisibleText(result.response);
 
         if (masterSummary) {
             await dbNayaxa.query(
@@ -1277,9 +1296,11 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                 let responseText = "";
                 try {
                     for await (const chunk of resultStream.stream) {
-                        const chunkText = chunk.text();
-                        responseText += chunkText;
-                        if (onStepCallback) onStepCallback({ type: 'message_chunk', text: chunkText });
+                        const chunkText = extractVisibleText(chunk);
+                        if (chunkText) {
+                            responseText += chunkText;
+                            if (onStepCallback) onStepCallback({ type: 'message_chunk', text: chunkText });
+                        }
                     }
                 } catch (streamErr) {
                     console.error('[Gemini] Stream iteration error:', streamErr.message);
@@ -1347,7 +1368,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         resultStream = await chat.sendMessageStream(callResponses, signal ? { signal } : undefined);
                         for await (const chunk of resultStream.stream) {
                             try {
-                                const text = chunk.text();
+                                const text = extractVisibleText(chunk);
                                 if (text && onStepCallback) {
                                     onStepCallback({ type: 'message_chunk', text });
                                 }
@@ -1360,7 +1381,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     }
                 }
 
-                let finalResponseText = response.text();
+                let finalResponseText = extractVisibleText(response);
                 
                 // --- AUTO-LINK INJECTION (v4.5.6) ---
                 // Pastikan link download selalu muncul di akhir jawaban jika AI lupa menuliskannya
