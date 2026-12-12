@@ -4,6 +4,7 @@ const pdf = require('pdf-parse');
 const fs = require('fs');
 const path = require('path');
 const dbNayaxa = require('../config/dbNayaxa');
+const sessionFileContextService = require('./sessionFileContextService');
 
 
 // Helper to compile active user profile and job responsibilities context
@@ -79,8 +80,21 @@ const nayaxaRoutingService = {
             user_name, profil_id, blueprintContext, current_page, 
             page_title, baseUrl, fullDate, nama_instansi, 
             personaPromptSnippet, userProfile, lastActivityContext, 
-            coding_mode, activeSessionId, onStepCallback, signal
+            coding_mode, activeSessionId, onStepCallback, signal,
+            active_region = 'Kabupaten Bogor, Provinsi Jawa Barat'
         } = params;
+
+        // Ringkas payload [NAYAXA_CHART] di memori history agar hemat token AI (data DB tetap utuh untuk UI)
+        const stripChartTag = (txt) => typeof txt === 'string'
+            ? txt.replace(/\[NAYAXA_CHART\][\s\S]*?\[\/NAYAXA_CHART\]/g, '[Grafik]')
+            : txt;
+        history = Array.isArray(history) ? history.map(h => ({
+            ...h,
+            content: stripChartTag(h.content),
+            parts: Array.isArray(h.parts)
+                ? h.parts.map(p => (p && typeof p.text === 'string' ? { ...p, text: stripChartTag(p.text) } : p))
+                : h.parts
+        })) : [];
 
 
         // Configuration: Check DeepSeek availability from DB (same source as superadmin page)
@@ -104,14 +118,17 @@ const nayaxaRoutingService = {
         });
 
         let isSnapshot = message.includes('[NAYAXA_SNAPSHOT]') || message.includes('[NAYAXA_PERIODIC_INSIGHT]');
-        let isDatabaseTask = /data|statistik|pegawai|kegiatan|kinerja|capaian|rka|dpa|anggaran|belanja|analisis|query|tabel|db|database/i.test(message);
+        let isDatabaseTask = /\b(pegawai|asn|pns|pppk|kinerja|skp|tpp|tukin|rka|dpa|anggaran|belanja|realisasi|statistik|ranking|anomali|sql|database|rekapitulasi|rekap)\b/i.test(message);
         let isDocAnalysis = attachmentList && attachmentList.length > 0;
         let hasImages = attachmentList.some(f => 
             (f.mimeType && f.mimeType.startsWith('image/')) || 
             (f.name && /\.(png|jpg|jpeg|webp|gif|bmp)$/i.test(f.name))
         );
-        let isBudgetTask = /RKA|DPA|Rincian Belanja|Anggaran|Belanja|SSH|SBU/i.test(message) || message.includes('ACTION: Analisis RKA/DPA');
-        let isHighLogicOrLegalTask = /aturan|hukum|regulasi|permendagri|perpres|uu|undang|perda|permen|sk|pasal|sanksi|legal|analisis|buatkan dokumen|draft|concept|drafting|analisis logika/i.test(message);
+        const attachmentNames = (attachmentList || []).map(f => f.name || '').join(' ');
+        let isBudgetTask = /RKA|DPA|RKPD|RPJMD|Renstra|Renja|KUA|PPAS|Rincian Belanja|Anggaran|Belanja|SSH|SBU|ASB/i.test(`${message} ${attachmentNames}`) || message.includes('ACTION: Analisis RKA/DPA');
+        let isHighLogicOrLegalTask = /aturan hukum|regulasi|permendagri|perpres|perda|permen|undang-undang|\buu\b|\bpasal\b|sanksi|legal audit/i.test(message);
+        let isDeepAnalysisTask = /analisis|analisa|proyeksi|proyeksikan|prediksi|strategi|evaluasi|bandingkan|perbandingan|dampak|solusi|rekomendasi|kebijakan|hitung|perhitungan|skema|rancang|\b(ipm|hls|rls|uhh|ahh|pdrb|tpt|gini|sakip|lakip|iku|ikd)\b/i.test(message);
+        let isDocRequested = /buatkan dokumen|isi template|isikan|buat file|ekspor|export|word|docx|excel|xlsx|pptx|presentasi|slide|notulen\+word/i.test(message);
 
         // Define Execution Closures
         const buildCallback = (silentMessage) => {
@@ -127,13 +144,17 @@ const nayaxaRoutingService = {
             console.log(`[Routing] Executing Gemini (${type})${isFallback ? ' as Fallback' : ''}${silentMessage ? ' [Silent]' : ''}`);
             const cb = buildCallback(silentMessage);
             try {
+                const text = await nayaxaGemini.chatWithNayaxa(
+                    customMessage || message, attachmentList, instansi_id, month, year, history, user_name, profil_id, 
+                    blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
+                    userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, type, customTools, active_region
+                );
+                if (!text || !text.trim()) {
+                    throw new Error(`Gemini (${type}) mengembalikan respons kosong`);
+                }
                 return {
                     brain: isFallback ? `Gemini (${type} Fallback)` : `Gemini (${type})`,
-                    text: await nayaxaGemini.chatWithNayaxa(
-                        customMessage || message, attachmentList, instansi_id, month, year, history, user_name, profil_id, 
-                        blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                        userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, type, customTools
-                    )
+                    text
                 };
             } catch (err) {
                 if (type === 'Gemini Paid') {
@@ -143,7 +164,7 @@ const nayaxaRoutingService = {
                         text: await nayaxaGemini.chatWithNayaxa(
                             customMessage || message, attachmentList, instansi_id, month, year, history, user_name, profil_id, 
                             blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                            userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, 'Gemini Free', customTools
+                            userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, 'Gemini Free', customTools, active_region
                         )
                     };
                 }
@@ -151,18 +172,22 @@ const nayaxaRoutingService = {
             }
         };
 
-        const executeDeepSeek = async (isFallback = false, customTools = null, customMessage = null, silentMessage = false) => {
+        const executeDeepSeek = async (isFallback = false, customTools = null, customMessage = null, silentMessage = false, skipAttachments = false) => {
             console.log(`[Routing] Executing DeepSeek Paid${isFallback ? ' as Fallback' : ''}${silentMessage ? ' [Silent]' : ''}`);
             const cb = buildCallback(silentMessage);
             // Clean up attachment context for DeepSeek (it doesn't support images directly)
-            const textOnlyAttachments = attachmentList.filter(f => !f.mimeType?.includes('image'));
+            const textOnlyAttachments = skipAttachments ? [] : attachmentList.filter(f => !f.mimeType?.includes('image'));
+            const text = await nayaxaDeepSeek.chatWithNayaxa(
+                customMessage || message, textOnlyAttachments, instansi_id, month, year, history, user_name, profil_id, 
+                blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
+                userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, customTools, active_region
+            );
+            if (!text || !text.trim()) {
+                throw new Error('DeepSeek mengembalikan respons kosong');
+            }
             return {
                 brain: isFallback ? 'DeepSeek (Fallback)' : 'DeepSeek',
-                text: await nayaxaDeepSeek.chatWithNayaxa(
-                    customMessage || message, textOnlyAttachments, instansi_id, month, year, history, user_name, profil_id, 
-                    blueprintContext, current_page, page_title, baseUrl, fullDate, nama_instansi, personaPromptSnippet, 
-                    userProfile, lastActivityContext, !!coding_mode, activeSessionId, cb, signal, customTools
-                )
+                text
             };
         };
 
@@ -313,8 +338,9 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
             return res ? res.text : "";
         };
 
-        // --- SMART SENSING: Peak into PDFs to identify Scanned vs Textual ---
+        // --- SMART SENSING: Peak into PDFs to identify Scanned vs Complex Tables vs Textual ---
         let hasScannedPdf = false;
+        let hasComplexTablePdf = false;
         if (attachmentList && attachmentList.length > 0) {
             for (const file of attachmentList) {
                 if (file.mimeType?.includes('pdf') && file.base64) {
@@ -322,11 +348,22 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
                         const cleanB64 = file.base64.includes('base64,') ? file.base64.split('base64,')[1] : file.base64;
                         const buffer = Buffer.from(cleanB64, 'base64');
                         const pdfData = await pdf(buffer);
-                        const textLength = pdfData.text?.trim().length || 0;
+                        const pdfText = pdfData.text?.trim() || '';
+                        const textLength = pdfText.length;
+
+                        // Lapis 2 Content Fingerprinting: deteksi otomatis RKA/Perencanaan & tabel kompleks dari isi PDF
+                        if (!isBudgetTask && textLength >= 100 && sessionFileContextService.detectRkaOrPlanningContent(pdfText)) {
+                            console.log(`[SmartSensing] Content fingerprint matched RKA/Planning for "${file.name}". Enabling Deep Audit mode.`);
+                            isBudgetTask = true;
+                        }
                         
                         if (textLength < 100) {
                             console.log(`[SmartSensing] PDF "${file.name}" identified as SCANNED (Text length: ${textLength}). Routing to Gemini.`);
                             hasScannedPdf = true;
+                        } else if (sessionFileContextService.detectComplexTablePdf(pdfText)) {
+                            console.log(`[SmartSensing] PDF "${file.name}" identified as COMPLEX TABLE / RKA. Routing via Gemini Vision to prevent pdf-parse distortion.`);
+                            hasComplexTablePdf = true;
+                            file.forceVision = true;
                         } else {
                             console.log(`[SmartSensing] PDF "${file.name}" identified as TEXTUAL (Text length: ${textLength}).`);
                         }
@@ -339,23 +376,23 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
         }
 
         const routeResult = await (async () => {
-        // --- VISUAL TASK ROUTING: If images or scanned PDFs are present, handle them immediately ---
-        if (hasScannedPdf || hasImages) {
-            const visualType = hasScannedPdf ? 'Scanned PDF' : 'Images';
+        // --- VISUAL / COMPLEX TABLE TASK ROUTING: If images, scanned PDFs, or complex-table PDFs are present ---
+        if (hasScannedPdf || hasImages || hasComplexTablePdf) {
+            const visualType = hasScannedPdf ? 'Scanned PDF' : (hasComplexTablePdf ? 'Complex Table PDF' : 'Images');
             console.log(`[Routing] Poin 6: ${visualType} detected. Triggering "Mata & Otak" (Gemini + DeepSeek) protocol.`);
             
             // If it's a budget task, we MUST use DeepSeek Brain after Gemini Eyes
             if (isBudgetTask) {
                 console.log('[Routing] Budget task with visual data. Using Gemini Paid (Eyes) -> DeepSeek Paid (Brain).');
                 try {
-                    // 1. MATA (Gemini): Extract text/vision (silent so raw OCR doesn't stream to chat bubble)
-                    const visionPrompt = "Ekstrak seluruh teks dan data tabel dari dokumen/gambar ini secara sangat mendetail. Jangan berikan analisis, cukup berikan data mentah hasil pembacaan Anda.";
+                    // 1. MATA (Gemini): Extract text/vision into structured Markdown tables (silent)
+                    const visionPrompt = "Ekstrak seluruh teks dan tabel RKA/DPA dari setiap halaman secara utuh dan terstruktur ke dalam format Tabel Markdown (Kode Rekening | Uraian Belanja | Koefisien/Volume | Satuan | Harga Satuan | PPN | Jumlah). Sertakan juga Nama Sub-Kegiatan, Indikator Kinerja, Target, dan Total Pagu. Jangan meringkas atau melewatkan baris.";
                     const visionResult = await executeGemini('Gemini Paid', false, null, visionPrompt, true);
                     
-                    // 2. OTAK (DeepSeek): Analyze
+                    // 2. OTAK (DeepSeek): Analyze with 6-Dimension RKA Audit Protocol
                     console.log('[Routing] Vision extraction complete. Passing to DeepSeek Brain...');
-                    const brainPrompt = `${message}\n\n=== DATA EKSTRAKSI VISUAL DOKUMEN/GAMBAR ===\n${visionResult.text}`;
-                    const brainResult = await executeDeepSeek(false, null, brainPrompt);
+                    const brainPrompt = `${message}\n${sessionFileContextService.getRkaAuditPromptBlock()}\n\n=== DATA EKSTRAKSI VISUAL DOKUMEN/GAMBAR ===\n${visionResult.text}`;
+                    const brainResult = await executeDeepSeek(false, null, brainPrompt, false, true);
                     
                     // Inject vision context into brain result for transparency
                     return {
@@ -367,35 +404,30 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
                     return await executeGemini('Gemini Paid', true);
                 }
             } else {
-                // For non-budget tasks, Gemini Paid is usually sufficient
-                console.log('[Routing] Non-budget visual task. Using Gemini Paid.');
+                // Multimodal (gambar / PDF scan): gunakan Gemini Paid -> otomatis fallback ke Gemini Free multimodal
+                console.log('[Routing] Multimodal task detected. Using Gemini Paid -> fallback Gemini Free multimodal.');
                 return await executeGemini('Gemini Paid');
             }
         }
 
-        // --- MULTI-AGENT DIRECT EXECUTION (NO PLANNING) ---
-        const isComplex = !isSnapshot && (isDatabaseTask || isDocAnalysis || isBudgetTask || isHighLogicOrLegalTask);
-        if (isComplex) {
-            console.log(`[Routing] Complex task detected. Running Multi-Agent Execution directly for session ${activeSessionId}...`);
+        // --- MULTI-AGENT PARALLEL EXECUTION (Hanya untuk tugas lintas-domain: SQL Database + Legal/Dokumen) ---
+        // Tugas dokumen/template atau tanya-jawab tanpa SQL langsung masuk jalur cepat Poin 1-6 (1x LLM call, cepat & hemat)
+        const isTrueMultiDomain = !isSnapshot && isDatabaseTask && (isHighLogicOrLegalTask || isDocRequested || isDocAnalysis);
+        if (isTrueMultiDomain) {
+            console.log(`[Routing] True multi-domain task (SQL + Legal/Doc) detected. Running parallel agents for session ${activeSessionId}...`);
             
             const userContextString = compileUserContext(userProfile, user_name, nama_instansi);
-            let sqlDataResult = "";
-            let legalRegulationsResult = "";
+
+            // Jalankan SQL Analyst & Legal Auditor secara PARALEL agar tidak antre
+            const [sqlDataResult, legalRegulationsResult] = await Promise.all([
+                executeSqlAgent(`${message}\n\nKonteks Pengguna Aktif:\n${userContextString}`),
+                (isHighLogicOrLegalTask || isDocAnalysis)
+                    ? executeLegalAgent(`${message}\n\nKonteks Pengguna Aktif:\n${userContextString}`)
+                    : Promise.resolve("")
+            ]);
+
             let documentResult = "";
-
-            // 1. Delegate SQL Analyst Agent
-            if (isDatabaseTask) {
-                sqlDataResult = await executeSqlAgent(`${message}\n\nKonteks Pengguna Aktif:\n${userContextString}`);
-            }
-
-            // 2. Delegate Legal Auditor Agent
-            if (isHighLogicOrLegalTask || isDocAnalysis) {
-                legalRegulationsResult = await executeLegalAgent(`${message}\n\nKonteks Pengguna Aktif:\n${userContextString}`);
-            }
-
-            // 3. Delegate Document Designer Agent
-            const isDocRequested = /buatkan dokumen|draft|word|docx|excel|xlsx|pptx|presentasi|slide|notulen\+word/i.test(message) || isBudgetTask;
-            if (isDocRequested) {
+            if (isDocRequested || isBudgetTask) {
                 const combinedContext = `SQL Data:\n${sqlDataResult || 'N/A'}\n\nLegal/Document Context:\n${legalRegulationsResult || 'N/A'}\n\nKonteks Pengguna Aktif:\n${userContextString}`;
                 documentResult = await executeDocAgent(message, combinedContext);
             }
@@ -424,9 +456,7 @@ PENTING: DILARANG KERAS MENGGUNAKAN EMOJI APAPUN.
 
 Format Jawaban:
 Sajikan ringkasan eksekutif (1-2 paragraf) yang memuat tinjauan analitis kritis Anda terhadap data tersebut, lalu tabel data/grafik dan dasar hukum yang rapi menggunakan Markdown Premium. Jika ada berkas dokumen yang diunduh (tercantum dalam hasil pembuatan dokumen), letakkan link unduhnya secara menonjol di bagian atas atau bawah jawaban. 
-Sapa pengguna secara personal sesuai nama, jabatan, dan "Panggilan/Sapaan Kehormatan" yang tertera di Konteks Pengguna Aktif (gunakan panggilan/sapaan kehormatan secara tepat berdasarkan Jenis Kelamin, DILARANG KERAS menyapa perempuan dengan sebutan "Pak" atau "Om", namun jika di "Profil Kepribadian User (Ingatan Jangka Panjang)" tertera panggilan/nama kesukaan khusus dari user, prioritaskan panggilan kesukaan tersebut).
-WAKTU AKTIF: ${fullDate}
-ATURAN SALAM: Saat menyapa, gunakan salam yang sesuai jam pada WAKTU AKTIF: 04:00-10:59 = "Selamat pagi", 11:00-14:59 = "Selamat siang", 15:00-18:29 = "Selamat sore", 18:30-03:59 = "Selamat malam". DILARANG menyapa "Selamat siang" pada malam hari.`;
+Jangan berikan salam pembuka ("Halo...", "Selamat pagi/siang/sore/malam...") karena pengguna sedang memberikan tugas—langsung masuk ke ringkasan eksekutif dan hasil analisis. HANYA balas salam jika pengguna memang menyapa terlebih dahulu (jika menyapa, sesuaikan salam dengan WAKTU AKTIF ${fullDate}: 04:00-10:59 Pagi, 11:00-14:59 Siang, 15:00-18:29 Sore, 18:30-03:59 Malam).`;
 
             const originalMsg = message;
             message = synthesisPrompt;
@@ -451,24 +481,32 @@ ATURAN SALAM: Saat menyapa, gunakan salam yang sesuai jam pada WAKTU AKTIF: 04:0
 
         try {
 
-            // POIN 1 & 2: Light Conversation / Snapshots
-            // Urutan: Gemini Free → DeepSeek Paid (Legal/High-Logic tasks override to DeepSeek Paid first)
+            // POIN 1 & 2: Chit-chat, Cari Internet, Dashboard Ringan vs Analisis/Pemikiran Mendalam
             if (isSnapshot || (!isDocAnalysis && !isDatabaseTask)) {
-                console.log('[Routing] Poin 1/2: Light task detected.');
-                if (isHighLogicOrLegalTask) {
-                    console.log('[Routing] Special Override: Precise legal search or high-logic task detected. Routing directly to DeepSeek Paid.');
-                    try {
-                        return await executeDeepSeek();
-                    } catch (err) {
-                        console.warn('[Routing] DeepSeek failed for precise legal task, falling back to Gemini Free.');
-                        return await executeGemini('Gemini Free', true);
+                if (isHighLogicOrLegalTask || isDeepAnalysisTask) {
+                    console.log('[Routing] Poin 1/2: Deep analysis / reasoning task detected. Routing to DeepSeek Paid -> fallback Gemini Paid.');
+                    if (isDeepSeekEnabled) {
+                        try {
+                            return await executeDeepSeek();
+                        } catch (err) {
+                            console.warn('[Routing] DeepSeek failed for analysis task, falling back to Gemini Paid:', err.message);
+                        }
                     }
+                    return await executeGemini('Gemini Paid', true);
                 }
+                console.log('[Routing] Poin 1/2: Chit-chat / search / light dashboard task. Routing to Gemini Free -> fallback DeepSeek.');
                 try {
                     return await executeGemini('Gemini Free');
                 } catch (err) {
-                    console.warn('[Routing] Gemini Free failed, falling back to DeepSeek Paid.');
-                    return await executeDeepSeek(true);
+                    console.warn('[Routing] Gemini Free failed, falling back to DeepSeek Paid / Gemini Paid:', err.message);
+                    if (isDeepSeekEnabled) {
+                        try {
+                            return await executeDeepSeek(true);
+                        } catch (dsErr) {
+                            console.warn('[Routing] DeepSeek fallback failed, trying Gemini Paid:', dsErr.message);
+                        }
+                    }
+                    return await executeGemini('Gemini Paid', true);
                 }
             } 
             
@@ -489,8 +527,8 @@ ATURAN SALAM: Saat menyapa, gunakan salam yang sesuai jam pada WAKTU AKTIF: 04:0
             else if (isDocAnalysis && estimatedPages <= 10) {
                 console.log('[Routing] Poin 4: Small Doc (1-10 pages) detected.');
                 
-                // --- SPECIAL OVERRIDE: Budget/RKA/DPA or High Logic/Legal always needs DeepSeek Paid ---
-                if (isBudgetTask || isHighLogicOrLegalTask) {
+                // --- SPECIAL OVERRIDE: Budget/RKA/DPA, Analisis Mendalam, atau Hukum selalu prioritaskan DeepSeek Paid ---
+                if (isBudgetTask || isHighLogicOrLegalTask || isDeepAnalysisTask) {
                     console.log('[Routing] Budget or High Logic / Precise Legal task detected. Prioritizing DeepSeek Paid for precision.');
                     try {
                         return await executeDeepSeek();
@@ -559,8 +597,8 @@ ATURAN SALAM: Saat menyapa, gunakan salam yang sesuai jam pada WAKTU AKTIF: 04:0
 
         } catch (criticalError) {
             console.error('[Routing] Critical failure in routing logic:', criticalError.message);
-            // Absolute safety net
-            return await executeGemini('Gemini Free', true);
+            // Absolute safety net: gunakan Gemini Paid (bukan mengulang Gemini Free yang sudah gagal)
+            return await executeGemini('Gemini Paid', true);
         }
         })();
 

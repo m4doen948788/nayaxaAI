@@ -15,6 +15,22 @@ const stripEmoji = (str) => {
     return str.replace(/[\u{10000}-\u{10FFFF}]/gu, '').replace(/[\uD800-\uDFFF]/g, '');
 };
 
+const resolveActiveRegion = async (clientRegion) => {
+    if (clientRegion && typeof clientRegion === 'string' && clientRegion.trim()) {
+        return clientRegion.trim();
+    }
+    try {
+        const [rows] = await dbDashboard.query(
+            'SELECT kota_kabupaten_nama, provinsi_nama FROM app_regions WHERE is_active = 1 LIMIT 1'
+        );
+        if (rows && rows.length > 0 && rows[0].kota_kabupaten_nama) {
+            const prov = rows[0].provinsi_nama ? `, Provinsi ${rows[0].provinsi_nama}` : '';
+            return `${rows[0].kota_kabupaten_nama}${prov}`;
+        }
+    } catch (e) {}
+    return 'Kabupaten Bogor, Provinsi Jawa Barat';
+};
+
 
 // In-Memory Cache for Insights & Repeat Questions
 const insightsCache = new Map();
@@ -249,7 +265,7 @@ const nayaxaController = {
             message, fileBase64, fileMimeType, files,
             user_id, user_name, profil_id, instansi_id,
             session_id, current_page, page_title,
-            coding_mode, client_time // ← aligned client_time parameter
+            coding_mode, client_time, active_region // ← aligned client_time & active_region
         } = req.body;
 
         // Support both old single-file and new multi-file format
@@ -338,13 +354,15 @@ const nayaxaController = {
                 : personaPromptSnippet;
 
             // --- CENTRALIZED ROUTING (v6.0.0) ---
+            const effectiveActiveRegion = await resolveActiveRegion(active_region);
             const routingParams = {
                 message, attachmentList, instansi_id, month, year, history, 
                 user_name, profil_id, blueprintContext: '', current_page, 
                 page_title, baseUrl, fullDate, nama_instansi: effectiveNamaInstansi, 
                 personaPromptSnippet: cleanPersonaPromptSnippet, 
                 userProfile, lastActivityContext, coding_mode: !!coding_mode, 
-                activeSessionId, onStepCallback: null, signal: null
+                activeSessionId, onStepCallback: null, signal: null,
+                active_region: effectiveActiveRegion
             };
 
             const routeResult = await nayaxaRoutingService.routeChat(routingParams);
@@ -358,7 +376,6 @@ const nayaxaController = {
             const contentToSave = (responseText || "")
                 .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
                 .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
-                .replace(/\[NAYAXA_CHART\][\s\S]*?\[\/NAYAXA_CHART\]/g, '[Grafik]')
                 .replace(/\[ACTION:REQUEST_LOCATION\]/g, '');
             const safeContentToSave = stripEmoji(contentToSave);
             await dbNayaxa.query(
@@ -399,7 +416,7 @@ const nayaxaController = {
             message, files,
             user_id, user_name, profil_id, instansi_id,
             session_id, current_page, page_title, coding_mode,
-            client_time // ← aligned client_time parameter
+            client_time, active_region // ← aligned client_time & active_region
         } = req.body;
 
         const attachmentList = files || [];
@@ -616,6 +633,7 @@ const nayaxaController = {
                 (f.name && /\.(png|jpg|jpeg|webp|gif|bmp)$/i.test(f.name))
             );
             const isDeepSeekEnabled = process.env.DEEPSEEK_ENABLED === 'true';
+            const effectiveActiveRegion = await resolveActiveRegion(active_region);
                    // --- CENTRALIZED ROUTING (v6.0.0) ---
             const routingParams = {
                 message, attachmentList, instansi_id, month, year, history, 
@@ -623,7 +641,8 @@ const nayaxaController = {
                 page_title, baseUrl, fullDate, nama_instansi: effectiveNamaInstansi, 
                 personaPromptSnippet: cleanPersonaPromptSnippet, 
                 userProfile, lastActivityContext, coding_mode: !!coding_mode, 
-                activeSessionId, onStepCallback, signal
+                activeSessionId, onStepCallback, signal,
+                active_region: effectiveActiveRegion
             };
 
             const routeResult = await nayaxaRoutingService.routeChat(routingParams);
@@ -640,7 +659,6 @@ const nayaxaController = {
                 .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
                 .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
                 .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                .replace(/\[NAYAXA_CHART\][\s\S]*?\[\/NAYAXA_CHART\]/g, '[Grafik]')
                 .replace(/\[ACTION:REQUEST_LOCATION\]/g, '');
             const safeContentToSave = stripEmoji(contentToSave);
             await dbNayaxa.query(
@@ -967,23 +985,27 @@ const nayaxaController = {
 
     exportSelectedMessages: async (req, res) => {
         try {
-            const { messages, filename } = req.body;
+            const { messages, filename, format = 'word' } = req.body;
             if (!messages || !Array.isArray(messages) || messages.length === 0) {
                 return res.status(400).json({ success: false, message: 'Tidak ada pesan yang dipilih.' });
             }
 
             const exportService = require('../services/exportService');
             const fullContent = messages.join('\n\n');
-            
-            // Create a unique filename using timestamp and a random number to bypass caching and prevent overwriting
-            const baseName = (filename || 'Hasil_Pilihan_Obrolan').replace(/\.docx$/i, '').trim();
-            const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-            const uniqueFilename = `${baseName}_${uniqueSuffix}.docx`;
+            const isPdf = String(format).toLowerCase() === 'pdf';
+            const ext = isPdf ? 'pdf' : 'docx';
 
-            const downloadPath = await exportService.generateWord(fullContent, uniqueFilename);
+            // Create a unique filename using timestamp and a random number to bypass caching and prevent overwriting
+            const baseName = (filename || 'Hasil_Pilihan_Obrolan').replace(/\.(docx|pdf)$/i, '').trim();
+            const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+            const uniqueFilename = `${baseName}_${uniqueSuffix}.${ext}`;
+
+            const downloadPath = isPdf
+                ? await exportService.generatePDF(fullContent, uniqueFilename)
+                : await exportService.generateWord(fullContent, uniqueFilename);
             
             const downloadUrl = buildExportDownloadUrl(req, downloadPath);
-            res.json({ success: true, download_url: downloadUrl });
+            res.json({ success: true, download_url: downloadUrl, filename: uniqueFilename });
         } catch (error) {
             console.error('Export Selected Messages Error:', error);
             res.status(500).json({ success: false, message: error.message });

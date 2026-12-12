@@ -777,15 +777,30 @@ ${dynamicGlossary}`;
                 // 2. Tavily
                 if (process.env.TAVILY_API_KEY) {
                     console.log(`[Nayaxa Debug] Tavily API Key detected, queueing Tavily task.`);
-                    apiTasks.push(axios.post('https://api.tavily.com/search', { api_key: process.env.TAVILY_API_KEY, query: searchQuery, max_results: limit }, { timeout: 5000 })
+                    apiTasks.push(axios.post('https://api.tavily.com/search', {
+                        api_key: process.env.TAVILY_API_KEY,
+                        query: searchQuery,
+                        max_results: limit,
+                        include_answer: true,
+                        search_depth: 'basic'
+                    }, { timeout: 6000 })
                         .then(res => {
                             console.log(`[Nayaxa Debug] Tavily API response received. Results count: ${res.data?.results?.length || 0}`);
-                            return res.data?.results?.map(r => ({
+                            const items = res.data?.results?.map(r => ({
                                 source: 'Tavily (AI)',
                                 title: (r.title || '').trim(),
                                 snippet: (r.content || '').trim() || '...',
                                 link: r.url || ''
                             })).filter(item => item.link && item.title) || [];
+                            if (res.data?.answer && items.length > 0) {
+                                items.unshift({
+                                    source: 'Tavily Answer (Verified)',
+                                    title: `Ringkasan Fakta Terkini: ${searchQuery}`,
+                                    snippet: res.data.answer.trim(),
+                                    link: items[0].link
+                                });
+                            }
+                            return items;
                         }).catch((err) => {
                             console.warn(`[Nayaxa Debug] Tavily API error caught: ${err.message}`);
                             return [];
@@ -813,16 +828,49 @@ ${dynamicGlossary}`;
                     }));
                 }
 
-                console.log(`[Nayaxa Debug] Performing Promise.all for ${apiTasks.length} API tasks.`);
-                const allResults = await Promise.all(apiTasks);
-                console.log(`[Nayaxa Debug] All APIs Promise.all resolved.`);
-                return allResults.flat();
+                console.log(`[Nayaxa Debug] Performing Promise.all for ${apiTasks.length} primary API tasks.`);
+                const primaryResults = (await Promise.all(apiTasks)).flat();
+
+                // Fallback Lapis 3 & 4 (SerpApi & HasData) hanya jika Lapis 1-2 hasilnya < 3 (hemat kuota)
+                if (primaryResults.length < 3 && (process.env.SERPAPI_API_KEY || process.env.HASDATA_API_KEY)) {
+                    const fallbackTasks = [];
+                    if (process.env.SERPAPI_API_KEY) {
+                        fallbackTasks.push(axios.get('https://serpapi.com/search.json', {
+                            params: { q: searchQuery, engine: 'google', gl: 'id', hl: 'id', num: limit, api_key: process.env.SERPAPI_API_KEY },
+                            timeout: 5000
+                        }).then(res => res.data?.organic_results?.slice(0, limit).map(r => ({
+                            source: 'Google (SerpApi)',
+                            title: (r.title || '').trim(),
+                            snippet: (r.snippet || '').trim() || '...',
+                            link: r.link || ''
+                        })).filter(item => item.link && item.title) || []).catch(err => {
+                            console.warn(`[Nayaxa Debug] SerpApi error caught: ${err.message}`);
+                            return [];
+                        }));
+                    }
+                    if (process.env.HASDATA_API_KEY) {
+                        fallbackTasks.push(axios.get('https://api.hasdata.com/scrape/google/serp', {
+                            params: { q: searchQuery, gl: 'id', hl: 'id' },
+                            headers: { 'x-api-key': process.env.HASDATA_API_KEY },
+                            timeout: 6000
+                        }).then(res => res.data?.organicResults?.slice(0, limit).map(r => ({
+                            source: 'Google (HasData)',
+                            title: (r.title || '').trim(),
+                            snippet: (r.snippet || '').trim() || '...',
+                            link: r.link || ''
+                        })).filter(item => item.link && item.title) || []).catch(err => {
+                            console.warn(`[Nayaxa Debug] HasData error caught: ${err.message}`);
+                            return [];
+                        }));
+                    }
+                    const fallbackResults = (await Promise.all(fallbackTasks)).flat();
+                    return [...primaryResults, ...fallbackResults];
+                }
+                return primaryResults;
             };
 
-            // QUERY AUGMENTATION
+            // QUERY AUGMENTATION (100% Dinamis mengikuti tahun berjalan tanpa mengunci angka periode)
             const currentYear = new Date().getFullYear();
-            const latestRegionalPeriodStart = currentYear <= 2026 ? 2025 : Math.floor((currentYear - 2025) / 4) * 4 + 2025;
-            const latestRegionalPeriod = `${latestRegionalPeriodStart}-${latestRegionalPeriodStart + 4}`;
             
             let cleanQuery = (query || '').replace(/cari di internet|search for|siapakah|jelaskan tentang|mencari|siapa itu/gi, '').trim();
             if (!cleanQuery) {
@@ -834,19 +882,22 @@ ${dynamicGlossary}`;
             
             let queriesToTry = [cleanQuery];
             if (isHeavyQuery) {
-                let rewritten = cleanQuery.replace(/^siapa\s+/i, '').replace(/\bsekarang\b|\bsaat ini\b/gi, '').trim();
+                let rewritten = cleanQuery.replace(/^siapa\s+/i, '').replace(/\bsekarang\b|\bsaat ini\b|\bterbaru\b/gi, '').trim();
                 const isMinister = /menteri/i.test(rewritten);
                 const currentMonth = new Date().toLocaleString('id-ID', { month: 'long' });
-                const currentYear = new Date().getFullYear();
 
                 if (isMinister) {
-                    queriesToTry.unshift(`${rewritten} Kabinet Merah Putih terbaru`);
-                    queriesToTry.push(`Siapa ${rewritten} reshuffle ${currentYear}`);
-                    queriesToTry.push(`${rewritten} Prabowo ${currentMonth} ${currentYear}`);
+                    queriesToTry = [
+                        `${rewritten} kabinet aktif ${currentYear}`,
+                        `Siapa ${rewritten} saat ini ${currentMonth} ${currentYear}`,
+                        cleanQuery
+                    ];
                 } else {
-                    queriesToTry.unshift(`Pelantikan serentak ${rewritten} 2024 2025`); 
-                    queriesToTry.push(`${rewritten} periode ${latestRegionalPeriod}`);
-                    queriesToTry.push(`${rewritten} terbaru ${currentMonth} ${currentYear}`);
+                    queriesToTry = [
+                        `Daftar ${rewritten}`,
+                        `${rewritten} saat ini ${currentYear}`,
+                        `${rewritten} resmi menjabat terbaru ${currentMonth} ${currentYear}`
+                    ];
                 }
             } else if (isResearchIntent) {
                 // Add research focus for scientific topics
@@ -860,7 +911,7 @@ ${dynamicGlossary}`;
             }
 
             // EXECUTION: New Aggressive API Strategy
-            const hasAnyAPI = !!(process.env.SERPER_API_KEY || process.env.TAVILY_API_KEY || process.env.BRAVE_SEARCH_API_KEY);
+            const hasAnyAPI = !!(process.env.SERPER_API_KEY || process.env.TAVILY_API_KEY || process.env.BRAVE_SEARCH_API_KEY || process.env.SERPAPI_API_KEY || process.env.HASDATA_API_KEY);
             
             // 1 & 2. Try APIs and Wikipedia in Parallel (Garda Terdepan)
             const mainTasks = [];
@@ -869,34 +920,69 @@ ${dynamicGlossary}`;
 
             if (hasAnyAPI) {
                 mainTasks.push(searchViaAPIs(searchQ, apiLimit).then(res => results.push(...res)));
+                if (isHeavyQuery && queriesToTry[1] && queriesToTry[1] !== searchQ) {
+                    mainTasks.push(searchViaAPIs(queriesToTry[1], 4).then(res => results.push(...res)));
+                }
             } else {
                 console.log(`[Nayaxa Debug] No search APIs configured in environment variables.`);
             }
 
-            // Wikipedia Task (Sanitized against empty/null fields)
-            console.log(`[Nayaxa Debug] Queueing Wikipedia task.`);
+            // Wikipedia Task (ID + EN untuk info global terkini)
+            console.log(`[Nayaxa Debug] Queueing Wikipedia & Google News RSS tasks.`);
             mainTasks.push((async () => {
                 try {
                     const wikiQ = isHeavyQuery ? queriesToTry[0] : cleanQuery;
-                    console.log(`[Nayaxa Debug] Wikipedia API request starting for: ${wikiQ}`);
-                    const wikiRes = await axios.get(`https://id.wikipedia.org/w/api.php`, {
-                        params: { action: 'query', format: 'json', list: 'search', srsearch: wikiQ, srlimit: 2 },
-                        headers: { 'User-Agent': 'NayaxaBot/1.1' },
-                        timeout: 3000
-                    });
-                    console.log(`[Nayaxa Debug] Wikipedia API response received.`);
-                    if (wikiRes.data?.query?.search) {
-                        wikiRes.data.query.search.forEach(s => {
-                            const title = (s.title || '').trim();
-                            const snippet = (s.snippet || '').replace(/<[^>]*>/g, '').trim() || '...';
-                            const link = s.title ? `https://id.wikipedia.org/wiki/${encodeURIComponent(s.title)}` : '';
-                            if (title && link) {
-                                results.push({ source: 'Wikipedia', title, snippet, link });
+                    const wikiEndpoints = [
+                        { lang: 'id', host: 'https://id.wikipedia.org/w/api.php' },
+                        { lang: 'en', host: 'https://en.wikipedia.org/w/api.php' }
+                    ];
+                    await Promise.all(wikiEndpoints.map(async ({ lang, host }) => {
+                        try {
+                            const wikiRes = await axios.get(host, {
+                                params: { action: 'query', format: 'json', list: 'search', srsearch: wikiQ, srlimit: 2 },
+                                headers: { 'User-Agent': 'NayaxaBot/1.1' },
+                                timeout: 3000
+                            });
+                            if (wikiRes.data?.query?.search) {
+                                wikiRes.data.query.search.forEach(s => {
+                                    const title = (s.title || '').trim();
+                                    const snippet = (s.snippet || '').replace(/<[^>]*>/g, '').trim() || '...';
+                                    const link = s.title ? `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(s.title)}` : '';
+                                    if (title && link) {
+                                        results.push({ source: `Wikipedia (${lang.toUpperCase()})`, title, snippet, link });
+                                    }
+                                });
                             }
-                        });
-                    }
+                        } catch {}
+                    }));
                 } catch (err) {
                     console.warn(`[Nayaxa Debug] Wikipedia API error caught: ${err.message}`);
+                }
+            })());
+
+            // Google News RSS (Real-time news tanpa API key & bebas CAPTCHA)
+            mainTasks.push((async () => {
+                try {
+                    const newsQ = isHeavyQuery ? queriesToTry[0] : cleanQuery;
+                    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(newsQ)}&hl=id&gl=ID&ceid=ID:id`;
+                    const rssRes = await axios.get(rssUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: 4000 });
+                    const $rss = cheerio.load(rssRes.data, { xmlMode: true });
+                    $rss('item').slice(0, 5).each((_, el) => {
+                        const title = $rss(el).find('title').text().trim();
+                        const link = $rss(el).find('link').text().trim();
+                        const pubDate = $rss(el).find('pubDate').text().trim();
+                        const sourceName = $rss(el).find('source').text().trim() || 'Google News';
+                        if (title && link) {
+                            results.push({
+                                source: `Berita (${sourceName})`,
+                                title,
+                                snippet: pubDate ? `Dipublikasikan: ${pubDate}` : title,
+                                link
+                            });
+                        }
+                    });
+                } catch (err) {
+                    console.warn(`[Nayaxa Debug] Google News RSS error: ${err.message}`);
                 }
             })());
 
@@ -904,11 +990,30 @@ ${dynamicGlossary}`;
             await Promise.all(mainTasks);
             console.log(`[Nayaxa Debug] mainTasks resolved successfully. Results collected so far: ${results.length}`);
             
-            // 3. Fallback to Native Scrapers ONLY if results are still very few
-            if (results.length < 3) {
-                console.log(`[Nayaxa] Fast hits too low (${results.length}), trying Native Scrapers...`);
-                console.log(`[Nayaxa Debug] Triggering Native Scrapers (Google & Bing in parallel).`);
-                await Promise.all([scrapeGoogle(cleanQuery), scrapeBing(queriesToTry[1] || cleanQuery)]);
+            // 3. Fallback to Native Scrapers + DuckDuckGo HTML if results are still few
+            if (results.length < 4) {
+                console.log(`[Nayaxa] Fast hits too low (${results.length}), trying Native Scrapers + DuckDuckGo...`);
+                const scrapeDuckDuckGo = async (searchQuery) => {
+                    try {
+                        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchQuery)}`;
+                        const dRes = await axios.get(ddgUrl, { headers: commonHeaders, timeout: 6000 });
+                        const $d = cheerio.load(dRes.data);
+                        $d('.result').slice(0, 5).each((_, el) => {
+                            const title = $d(el).find('.result__a').text().trim();
+                            let link = $d(el).find('.result__a').attr('href') || '';
+                            if (link.includes('uddg=')) {
+                                try { link = decodeURIComponent(link.split('uddg=')[1].split('&')[0]); } catch {}
+                            }
+                            const snippet = $d(el).find('.result__snippet').text().trim();
+                            if (title && link && link.startsWith('http')) {
+                                results.push({ source: 'DuckDuckGo', title, snippet: snippet || '...', link });
+                            }
+                        });
+                    } catch (err) {
+                        console.warn(`[Nayaxa Debug] DuckDuckGo error: ${err.message}`);
+                    }
+                };
+                await Promise.all([scrapeDuckDuckGo(cleanQuery), scrapeGoogle(cleanQuery), scrapeBing(queriesToTry[1] || cleanQuery)]);
                 console.log(`[Nayaxa Debug] Native Scrapers resolved. Current results count: ${results.length}`);
             }
 
@@ -919,9 +1024,10 @@ ${dynamicGlossary}`;
                 { pattern: /nature\.com|science\.org|sciencemag\.org|nasa\.gov|esa\.int|pubmed\.ncbi\.nlm\.nih\.gov|sciencedirect\.com|arxiv\.org|jstor\.org|cell\.com|thelancet\.com|pnas\.org|nejm\.org|scholar\.google\.com|researchgate\.net|brin\.go\.id|sinta\.kemdikbud\.go\.id|garuda\.kemdikbud\.go\.id|lipi\.go\.id|ristekdikti\.go\.id|\.edu|\.ac\.id/, score: 150, type: 'RESEARCH' },
                 // Government & Official (Absolute Priority)
                 { pattern: /pilkada2024\.kpu\.go\.id|infopemilu\.kpu\.go\.id/, score: 300, type: 'OFFICIAL' },
-                { pattern: /kemendagri\.go\.id|setneg\.go\.id|kominfo\.go\.id/, score: 250, type: 'OFFICIAL' },
+                { pattern: /kemendagri\.go\.id|setneg\.go\.id|kominfo\.go\.id|bps\.go\.id|bappenas\.go\.id|kemenkeu\.go\.id/, score: 250, type: 'OFFICIAL' },
                 { pattern: /\.go\.id/, score: 110, type: 'OFFICIAL' },
-                // News Media
+                // International & National News Media
+                { pattern: /bbc\.com|bbc\.co\.uk|reuters\.com|apnews\.com|espn\.com|skysports\.com|premierleague\.com|theguardian\.com|bloomberg\.com/, score: 95, type: 'NEWS' },
                 { pattern: /detik\.com|kompas\.com|cnnindonesia\.com|tempo\.co|antara\.news|antaranews\.com|liputan6\.com|tribunnews\.com|republika\.co\.id|jawapos\.com/, score: 80, type: 'NEWS' },
                 // General Info
                 { pattern: /wikipedia\.org/, score: 40, type: 'GENERAL' }
@@ -960,14 +1066,16 @@ ${dynamicGlossary}`;
                 if (/sjafrie sjamsoeddin|budi gunadi sadikin|prabowo subianto presiden|sugiono menteri/i.test(text)) score += 120;
                 if (/kabinet merah putih/i.test(text)) score += 100;
 
-                // Timeline detection (preserved)
-                if (text.includes('2025-2029') || text.includes('2025')) score += 150;
+                // Dynamic Timeline & Recency Scoring (mengikuti tahun berjalan)
+                const yrNow = String(currentYear);
+                const yrPrev = String(currentYear - 1);
+                if (text.includes(yrNow) || text.includes(`${currentYear}/${currentYear + 1}`) || text.includes(`${currentYear}-${currentYear + 1}`)) score += 160;
+                else if (text.includes(yrPrev) || text.includes('2025-2029')) score += 80;
                 if (text.includes('pelantikan') || text.includes('terpilih')) score += 50;
                 
-                // Recency Penalty (Hardening v4.6.1)
-                // If query is for 'current' but result mentions old years, penalize heavily.
-                const oldYears = /\b(2018|2019|2020|2021|2022)\b/;
-                if (oldYears.test(text) || (res.link && oldYears.test(res.link))) {
+                // Recency Penalty: kurangi skor tahun lama jika query tidak secara spesifik meminta tahun tersebut
+                const oldYears = /\b(2018|2019|2020|2021|2022|2023|2024)\b/;
+                if (!oldYears.test(cleanQuery) && (oldYears.test(text) || (res.link && oldYears.test(res.link)))) {
                     score -= 200;
                 }
 
@@ -995,8 +1103,40 @@ ${dynamicGlossary}`;
             finalResults.sort((a, b) => b.totalScore - a.totalScore);
             console.log(`[Nayaxa Debug] Scoring completed. Final sorted candidate results: ${finalResults.length}`);
 
-            console.log(`[Nayaxa Debug] Bypassing real-time link validations to prevent socket hangs.`);
             const activeResults = finalResults.slice(0, 9);
+
+            // Baca isi halaman 2-3 hasil teratas secara paralel (dengan fallback Scrape.do jika diblokir)
+            const fetchPageExcerpt = async (url) => {
+                if (!url || !url.startsWith('http') || url.includes('news.google.com/rss')) return '';
+                const extractBody = (html) => {
+                    const $p = cheerio.load(html);
+                    $p('script, style, nav, footer, header, aside, noscript').remove();
+                    const text = $p('article, main, .mw-parser-output, body').first().text().replace(/\s+/g, ' ').trim();
+                    return text.slice(0, 1400);
+                };
+                try {
+                    const res = await axios.get(url, { headers: commonHeaders, timeout: 3000 });
+                    return extractBody(res.data);
+                } catch {
+                    if (process.env.SCRAPEDO_API_KEY) {
+                        try {
+                            const sdRes = await axios.get('https://api.scrape.do', {
+                                params: { token: process.env.SCRAPEDO_API_KEY, url },
+                                timeout: 4500
+                            });
+                            return extractBody(sdRes.data);
+                        } catch {}
+                    }
+                    return '';
+                }
+            };
+
+            await Promise.all(activeResults.slice(0, 3).map(async (item) => {
+                const excerpt = await fetchPageExcerpt(item.link);
+                if (excerpt && excerpt.length > 120) {
+                    item.snippet = `${item.snippet}\n[Cuplikan Isi Halaman]: ${excerpt}`;
+                }
+            }));
 
             const searchDate = new Date().toLocaleString('id-ID', { 
                 weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', 

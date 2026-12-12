@@ -12,6 +12,7 @@ const codeAgent = require('./codeAgentService');
 const nayaxaPromptService = require('./nayaxaPromptService');
 const pdf = require('pdf-parse');
 const docxTableUpdater = require('./docxTableUpdater');
+const sessionFileContextService = require('./sessionFileContextService');
 
 const summaryCache = new Map();
 const _keyCache = { data: null, ts: 0, ttl: 120000 }; // 2 minutes cache
@@ -72,6 +73,7 @@ const getApiKey = async (excludeKeys = null, preferredType = null) => {
 
 
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const FREE_MODEL = process.env.GEMINI_FREE_MODEL || 'gemini-2.5-flash';
 
 /**
  * Extract only visible (non-thought) text from a Gemini response or stream chunk.
@@ -170,7 +172,7 @@ const nayaxaTools = [{
                             fontSize: { type: "number", description: "Ukuran huruf, misal: 12" },
                             lineSpacing: { type: "number", description: "Spasi baris, misal: 1.5 atau 2.0" },
                             paperSize: { type: "string", description: "Ukuran kertas, misal: 'A4' atau 'Letter'" },
-                            includeTOC: { type: "boolean", description: "Sertakan Daftar Isi (Daftar Isi otomatis di halaman pertama)." }
+                            includeTOC: { type: "boolean", description: "HANYA set true jika pengguna secara eksplisit meminta dibuatkan Daftar Isi. Default wajib false." }
                         }
                     }
                 },
@@ -327,26 +329,37 @@ const nayaxaTools = [{
         },
         {
             name: "scan_document_tables",
-            description: "Memindai dan membaca struktur semua tabel di dalam dokumen DOCX yang diunggah user. Gunakan tool ini PERTAMA KALI sebelum update_document_tables untuk mengetahui ID tabel, nama header kolom, dan label baris yang tersedia.",
+            description: "Memindai dan membaca struktur semua tabel di dalam dokumen DOCX/template yang diunggah user (termasuk baris kosong dan sel key-value). Gunakan tool ini PERTAMA KALI sebelum update_document_tables.",
             parameters: {
                 type: "object",
-                properties: {},
+                properties: {
+                    target_filename: { type: "string", description: "Opsional: nama file DOCX target jika user mengunggah lebih dari 1 file DOCX." },
+                    doc_index: { type: "number", description: "Opsional: urutan file DOCX (mulai dari 1) jika user mengunggah lebih dari 1 file DOCX." }
+                },
                 required: []
             }
         },
         {
             name: "update_document_tables",
-            description: "Memperbarui data di dalam tabel-tabel dokumen DOCX berdasarkan mapping yang telah dianalisis. Hasilkan dokumen DOCX baru yang lengkap dengan data yang sudah diperbarui. WAJIB dipanggil setelah scan_document_tables.",
+            description: "Mengisi atau memperbarui sel tabel langsung di dalam template DOCX asli (in-place XML) dengan tetap menjaga layout, border, shading warna, serta membuka kunci template agar kompatibel dengan Word/Office 2016. WAJIB dipanggil setelah scan_document_tables.",
             parameters: {
                 type: "object",
                 properties: {
                     updates_json: {
                         type: "string",
-                        description: "JSON Array berisi daftar update. Format: [{\"table_id\": 1, \"row_label\": \"Nama Program/Kegiatan\", \"column_header\": \"Realisasi\", \"new_value\": \"450000000\"}]"
+                        description: "JSON Array berisi daftar update sel. Format disarankan: [{\"target_table_id\": 1, \"row_index\": 0, \"col_index\": 1, \"new_value\": \"Isi baru\"}]. Mendukung \\n (baris baru), **teks** (bold), dan ~~teks~~ (coret/strikethrough). Bisa juga memakai target_row_label & target_column."
                     },
                     filename: {
                         type: "string",
-                        description: "Nama file output DOCX (misal: 'laporan_updated.docx')"
+                        description: "Nama file output DOCX (misal: 'Form_1_Terisi.docx')"
+                    },
+                    target_filename: {
+                        type: "string",
+                        description: "Opsional: nama file DOCX sumber jika user mengunggah lebih dari 1 file DOCX."
+                    },
+                    doc_index: {
+                        type: "number",
+                        description: "Opsional: urutan file DOCX sumber (mulai dari 1) jika user mengunggah lebih dari 1 file DOCX."
                     }
                 },
                 required: ["updates_json", "filename"]
@@ -487,9 +500,13 @@ const toolFunctions = {
 
             const docFormat = format || (docFilename.toLowerCase().endsWith('.xlsx') || docFilename.toLowerCase().endsWith('.xls') ? 'excel' : docFilename.toLowerCase().endsWith('.pdf') ? 'pdf' : 'word');
 
+            const safeOptions = {
+                ...(options || {}),
+                includeTOC: Boolean(options?.includeTOC && /daftar\s*isi|table\s*of\s*contents|\btoc\b/i.test(content || ''))
+            };
             const downloadPath = await (docFormat === 'excel' ? exportService.generateExcel(content, docFilename) :
                                 docFormat === 'pdf' ? exportService.generatePDF(content, docFilename) :
-                                exportService.generateWord(content, docFilename, options));
+                                exportService.generateWord(content, docFilename, safeOptions));
             
             const downloadUrl = downloadPath.startsWith('http') ? downloadPath : `${baseUrl}${downloadPath}`;
             
@@ -604,19 +621,45 @@ const toolFunctions = {
         const nayaxaMindService = require('./nayaxaMindService');
         return await nayaxaMindService.saveDocumentInsight(file_hash, sub_topic, insight_content, user_query);
     },
-    scan_document_tables: async (args, { excelBase64, docxBase64 }) => {
+    scan_document_tables: async ({ target_filename, doc_index } = {}, { excelBase64, docxBase64, docxFiles = [] }) => {
         try {
-            const base64 = docxBase64 || excelBase64;
+            let selected = null;
+            if (docxFiles.length > 0) {
+                if (target_filename) {
+                    const q = target_filename.toLowerCase();
+                    selected = docxFiles.find(f => (f.name || '').toLowerCase().includes(q));
+                } else if (doc_index && docxFiles[doc_index - 1]) {
+                    selected = docxFiles[doc_index - 1];
+                } else {
+                    selected = docxFiles[0];
+                }
+            }
+            const base64 = (selected && selected.base64) || docxBase64 || excelBase64;
             if (!base64) return { success: false, error: 'Tidak ada dokumen DOCX yang ditemukan dalam konteks percakapan. Pastikan user sudah mengunggah file DOCX.' };
             const result = await docxTableUpdater.getTableSummary(base64);
+            if (docxFiles.length > 1) {
+                result.attached_docx_files = docxFiles.map((f, i) => ({ doc_index: i + 1, name: f.name || `dokumen_${i + 1}.docx` }));
+                result.scanned_file = selected?.name || 'dokumen_1.docx';
+            }
             return result;
         } catch (err) {
             return { success: false, error: err.message };
         }
     },
-    update_document_tables: async ({ updates_json, filename }, { excelBase64, docxBase64, baseUrl }) => {
+    update_document_tables: async ({ updates_json, filename, target_filename, doc_index }, { excelBase64, docxBase64, docxFiles = [], baseUrl }) => {
         try {
-            const base64 = docxBase64 || excelBase64;
+            let selected = null;
+            if (docxFiles.length > 0) {
+                if (target_filename) {
+                    const q = target_filename.toLowerCase();
+                    selected = docxFiles.find(f => (f.name || '').toLowerCase().includes(q));
+                } else if (doc_index && docxFiles[doc_index - 1]) {
+                    selected = docxFiles[doc_index - 1];
+                } else {
+                    selected = docxFiles[0];
+                }
+            }
+            const base64 = (selected && selected.base64) || docxBase64 || excelBase64;
             if (!base64) return { success: false, error: 'Tidak ada dokumen DOCX yang ditemukan dalam konteks percakapan.' };
             const result = await docxTableUpdater.updateDocumentTables(base64, updates_json, filename);
             if (result.success) {
@@ -690,7 +733,7 @@ const TOOL_STEP_LABELS = {
     execute_database_update:   { icon: '🛠️', label: 'Memodifikasi database...' },
 };
 
-const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false) => {
+const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false, activeRegion = '') => {
     if (coding_mode) return true;
     const recentHistoryText = prevHistory.slice(-3).map(h => {
         if (typeof h.content === 'string') return h.content;
@@ -700,7 +743,9 @@ const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false) => 
         return '';
     }).join(' ');
     const combinedText = (userMessage + ' ' + recentHistoryText).toLowerCase();
-    return /database|sql|query|tabel|table|pegawai|absen|kehadiran|kegiatan|aktivitas|ranking|bidang|jabatan|rekap|statistik|data|jumlah|scoring/i.test(combinedText);
+    const regionNameClean = (activeRegion || '').split(',')[0].replace(/^(kabupaten|kab\.?|kota)\s+/i, '').trim().toLowerCase();
+    const hasRegionMention = regionNameClean && combinedText.includes(regionNameClean);
+    return hasRegionMention || /database|sql|query|tabel|table|pegawai|absen|kehadiran|kegiatan|aktivitas|ranking|bidang|jabatan|rekap|statistik|data|jumlah|scoring|ipm|hls|rls|uhh|ahh|pdrb|tpt|kemiskinan|gini|makro|dinas|opd|instansi|anggaran|belanja|realisasi/i.test(combinedText);
 };
 
 // --- HELPER CHUNKING & RELEVANCE SCORING (TF-IDF Hybrid style) ---
@@ -869,7 +914,44 @@ const retrieveHybridContext = async (fileHash, query, onStepCallback = null) => 
 
 const nayaxaGeminiService = {
 
-    chatWithNayaxa: async (userMessage, files, instansi_id, month, year, prevHistory = [], user_name = "Pengguna", profil_id = null, fileContext = '', current_page = '', page_title = '', baseUrl = '', fullDate = '', nama_instansi = 'N/A', personaPromptSnippet = '', userProfile = null, lastActivityContext = null, coding_mode = false, session_id = null, onStepCallback = null, signal = null, keyPreference = false, customTools = null) => {
+    chatWithNayaxa: async (userMessage, files, instansi_id, month, year, prevHistory = [], user_name = "Pengguna", profil_id = null, fileContext = '', current_page = '', page_title = '', baseUrl = '', fullDate = '', nama_instansi = 'N/A', personaPromptSnippet = '', userProfile = null, lastActivityContext = null, coding_mode = false, session_id = null, onStepCallback = null, signal = null, keyPreference = false, customTools = null, active_region = 'Kabupaten Bogor, Provinsi Jawa Barat') => {
+        // --- INSTANT GREETING FAST-PATH (0.2s response) ---
+        const cleanMsg = (userMessage || '').trim().toLowerCase().replace(/[!.,?]+$/g, '');
+        const isPureGreeting = /^(halo|hai|hi|hello|hey|selamat pagi|selamat siang|selamat sore|selamat malam|pagi|siang|sore|malam|assalamualaikum|p|ping|tes|test|nayaxa)$/i.test(cleanMsg);
+        if (isPureGreeting && (!files || files.length === 0) && !coding_mode) {
+            const displayName = userProfile?.nama_lengkap || user_name || "Sobat Nayaxa";
+            const formality = userProfile?.detected_formality || "Formal";
+            let salamWaktu = "Halo";
+            if (fullDate) {
+                const hourMatch = fullDate.match(/pukul\s*(\d{1,2})\.(\d{2})|(\d{1,2}):(\d{2})/i);
+                if (hourMatch) {
+                    const hour = parseInt(hourMatch[1] || hourMatch[3], 10);
+                    if (hour >= 4 && hour < 11) salamWaktu = "Selamat pagi";
+                    else if (hour >= 11 && hour < 15) salamWaktu = "Selamat siang";
+                    else if (hour >= 15 && hour < 19) salamWaktu = "Selamat sore";
+                    else salamWaktu = "Selamat malam";
+                }
+            }
+            let sapaan = "Bapak/Ibu";
+            if (userProfile?.jenis_kelamin) {
+                const jk = userProfile.jenis_kelamin.toLowerCase();
+                if (jk.startsWith('p') || jk.includes('wanita') || jk.includes('perempuan')) sapaan = "Ibu";
+                else if (jk.startsWith('l') || jk.includes('pria') || jk.includes('laki')) sapaan = "Bapak";
+            }
+            let reply = "";
+            if (formality === "Akrab" || formality === "Casual" || cleanMsg === 'p' || cleanMsg === 'ping') {
+                reply = `${salamWaktu}, **${displayName}**! Ada yang bisa saya bantu hari ini?`;
+            } else if (cleanMsg === 'assalamualaikum') {
+                reply = `Wa'alaikumussalam Wr. Wb. ${salamWaktu}, ${sapaan} **${displayName}**! Ada yang bisa saya bantu hari ini?`;
+            } else {
+                reply = `${salamWaktu}, ${sapaan} **${displayName}**! Saya **Nayaxa**, siap membantu Anda menganalisis dokumen, mengisi template Word, membuat grafik, atau mengecek data. Ada yang bisa saya bantu hari ini?`;
+            }
+            if (onStepCallback) {
+                onStepCallback({ type: 'message_chunk', text: reply });
+            }
+            return reply;
+        }
+
         // keyPreference can be: true (Paid), false (Auto), 'Gemini Paid', or 'Gemini Free'
         let preferredType = null;
         if (keyPreference === true || keyPreference === 'Gemini Paid') preferredType = 'Gemini Paid';
@@ -878,7 +960,7 @@ const nayaxaGeminiService = {
         let apiKey = await getApiKey(null, preferredType);
         let attempts = 0;
         let excludedKeys = [];
-        let currentModelName = DEFAULT_MODEL;
+        let currentModelName = preferredType === 'Gemini Free' ? FREE_MODEL : DEFAULT_MODEL;
 
         const safetySettings = [
             { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
@@ -888,7 +970,7 @@ const nayaxaGeminiService = {
         ];
         let lastError = null;
 
-        const needSchema = checkNeedSchema(userMessage, prevHistory, coding_mode);
+        const needSchema = checkNeedSchema(userMessage, prevHistory, coding_mode, active_region);
         let schemaMapString = "[DATABASE SCHEMA] Skema database lengkap hanya dilampirkan jika terdeteksi pertanyaan berbasis data/statistik.";
         let glossaryString = "[GLOSSARY] Glosarium resmi hanya dilampirkan jika terdeteksi pertanyaan berbasis data/statistik.";
 
@@ -968,6 +1050,10 @@ PENTING - ADAPTASI FORMALITAS: Sesuaikan tingkat formalitas Anda dengan Profil K
                - Step 2: 'search_files_and_knowledge' (Internal Documents).
                - Step 3: 'search_internet' (Public Facts OR Explicit User Request).
             7. SELF-CORRECTION: Abaikan berita tahun 2018-2022 jika mencari status pejabat saat ini. Prioritaskan Kabinet Merah Putih (2024-2029).
+            8. WILAYAH AKTIF DASHBOARD (${active_region}):
+               - Seluruh data internal database dashboard & dokumen internal adalah data resmi milik ${active_region} (termasuk Dinas/OPD, pegawai, anggaran, dan indikator makro daerahnya).
+               - Jika pertanyaan menyangkut ${active_region} (seperti IPM, HLS, RLS, kemiskinan, OPD/dinas, anggaran, atau perbandingan dengan daerah lain), WAJIB periksa database & dokumen internal terlebih dahulu ('execute_sql_query' dan 'search_files_and_knowledge') sebelum mencari ke internet.
+               - Untuk daerah pembanding di luar ${active_region}, gunakan 'search_internet' untuk mengambil data terbarunya.
 
             !!! PROTOKOL URUTAN EKSEKUSI TOOL & STRUKTUR RESPONS (MUTLAK) !!!
              - **TAHAP 1: EKSEKUSI ALAT (SILENT FIRST TURN)**: Jika Anda memutuskan untuk memanggil alat/tool apa pun (seperti 'search_files_and_knowledge' atau 'execute_sql_query'), Anda **DILARANG KERAS** menulis teks biasa, sapaan pembuka, janji pencarian, atau kalimat "Mohon tunggu" (seperti "Saya akan mencari...", "Tunggu sebentar...") di obrolan utama pada giliran pertama. Anda **WAJIB langsung melakukan pemanggilan tool secara instan** tanpa karakter teks biasa. Narasi pencarian atau rencana Anda hanya boleh ditulis secara internal di dalam tag <thought>...</thought>.
@@ -985,13 +1071,11 @@ PENTING - ADAPTASI FORMALITAS: Sesuaikan tingkat formalitas Anda dengan Profil K
             - Gunakan 'execute_sql_query' untuk data spesifik per bidang.
             
             PENTING - FORMAT JAWABAN & ANALISIS MENDALAM:
-            - **DILARANG TERLALU TO-THE-POINT / SINGKAT**: Jangan pernah menyajikan tabel data atau hasil kueri mentah begitu saja tanpa penjelasan. Anda adalah seorang Asisten Analis AI Senior yang cerdas, sehingga Anda **WAJIB** memberikan narasi penjelasan yang kaya, interpretasi makna data, identifikasi tren, anomali, serta implikasi praktisnya terhadap instansi di setiap respon Anda.
+            - **GAYA ANALISIS ADAPTIF (TAJAM, CEPAT, & TEPAT SASARAN)**:
+                - Jika user bertanya singkat, meminta klarifikasi, atau berdiskusi (misal: menanyakan hubungan antar-file, pilihan metode, atau konfirmasi), jawablah secara **ringkas, langsung ke inti, jelas, dan analitis** tanpa bertele-tele.
+                - Jika user meminta laporan/analisis data mendalam, sajikan secara terstruktur dengan Tabel Markdown, poin wawasan utama, anomali/temuan penting, serta rekomendasi praktis yang langsung bisa ditindaklanjuti.
+                - Jika user melampirkan **beberapa file sekaligus** (misal PDF + PPTX + DOCX), telaah **hubungan dan peran masing-masing file** terlebih dahulu sebelum mengeksekusi tugas.
 ${nayaxaPromptService.getNayaxaProtokolPrompt()}
-            - **STRUKTUR RESPONS ANALITIS PREMIUM**:
-                1. **Konteks & Pengantar**: Berikan pengantar ramah yang menjelaskan relevansi data yang sedang disajikan.
-                2. **Data Utama**: Sajikan data pokok secara rapi menggunakan Tabel Markdown, Grafik (melalui tool generate_chart jika relevan), atau List bertingkat yang indah.
-                3. **Analisis & Wawasan Mendalam (Insights)**: Berikan sub-bab khusus (misal: "### 📊 Analisis & Wawasan") untuk mengulas tren kenaikan/penurunan, perbandingan dengan periode lalu, efektivitas kinerja, atau anomali yang ditemukan.
-                4. **Rekomendasi / Kesimpulan**: Berikan ringkasan penutup taktis dan tawarkan bantuan lanjutan yang spesifik secara empatik.
             - SELALU gunakan format Markdown (Heading, Bold, Bullet Points, dan Tabel Markdown).
             - **ATURAN SPASI BOLD (PENTING)**: Anda WAJIB memberikan spasi yang jelas sebelum dan sesudah kata yang ditebalkan (bold). Contoh yang BENAR: "Gubernur **Andra Soni** dilantik", Contoh yang SALAH: "Gubernur**Andra Soni**dilantik". Ini demi kerapian konversi dokumen.
             - **DILARANG KERAS mengeluarkan output berupa kode SQL mentah (seperti SELECT, JOIN, atau WHERE) langsung ke dalam chat.** Kode SQL hanya boleh digunakan secara internal di dalam parameter fungsi 'execute_sql_query'. Anda harus menyajikan hasil eksekusinya dalam bentuk Tabel Markdown.
@@ -1031,9 +1115,9 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
             - Gunakan key lain yang sesuai dengan Nama Header Kolom (misal: "hasil verifikasi", "rekomendasi", "keterangan") untuk mengisi nilainya.
             - Contoh: [{"uraian": "Lokasi", "rekomendasi": "Masukkan alamat lengkap"}] akan mencari baris yang mengandung kata 'Lokasi' dan mengisi kolom 'REKOMENDASI' di baris tersebut.
             
-            UPDATE DOCX TABLES: Jika user mengunggah file DOCX dan meminta Anda untuk "memperbarui tabel", "mengganti isian tabel", atau "memasukkan data ke tabel dokumen", ikuti 2 langkah wajib ini:
-            1. Panggil tool 'scan_document_tables' terlebih dahulu untuk memindai ID tabel, nama kolom, dan label baris yang ada di dokumen.
-            2. Setelah menerima hasil scan, panggil tool 'update_document_tables' dengan menyertakan JSON updates_json yang berisi pemetaan data baru ke tabel/baris/kolom yang tepat.
+            UPDATE / ISI TEMPLATE DOCX: Jika user mengunggah satu atau lebih file DOCX (template/form/tabel) dan meminta Anda untuk "mengisi", "melengkapi", "memperbarui tabel", atau "membuat tugas ke dalam template Word", ikuti 2 langkah wajib ini (JANGAN menulis teks jawaban panjang sebelum pemanggilan tool selesai):
+            1. Panggil tool 'scan_document_tables' terlebih dahulu untuk setiap file DOCX target (gunakan parameter 'target_filename' atau 'doc_index' jika ada lebih dari 1 file DOCX) guna mengetahui tabel, row_index, dan col_index yang tersedia.
+            2. Setelah menerima hasil scan, panggil tool 'update_document_tables' dengan JSON updates_json yang memetakan data ke target_table_id, row_index, dan col_index secara presisi (mendukung \\n, **bold**, dan ~~coret~~). Jika ada lebih dari 1 template (misal Form 1 & Form 2), panggil 'update_document_tables' untuk masing-masing file secara berurutan atau paralel.
             
             Identitas USER: ${identitasUser}
             PENTING: DILARANG KERAS memunculkan "ID", "NIP", "Profil ID", "Instansi ID", atau angka identitas teknis lainnya (seperti: "ID: 151", "ID: 66", dsb) kecuali user bertanya secara spesifik. 
@@ -1047,7 +1131,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
         `;
 
 
-        const maxAttempts = preferredType === 'Gemini Paid' ? 1 : 5; // Increased retry for Free keys to utilize the pool better
+        const maxAttempts = preferredType === 'Gemini Paid' ? 1 : 2; // Fast fallback to DeepSeek if Gemini Free fails
         while (attempts < maxAttempts) {
             try {
                 const genAI = new GoogleGenerativeAI(apiKey);                 const model = genAI.getGenerativeModel({ 
@@ -1159,7 +1243,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                             if (isPDF) {
                                 const isDetailedQuery = /jelaskan|analisis|detil|detail|daftar|apa saja|inovasi|isi|ringkas|rangkum|pembedahan/i.test(userMessage);
                                 const textLength = extractedText.trim().length;
-                                let triggerVision = false;
+                                let triggerVision = Boolean(file.forceVision);
 
                                 if (textLength < 100) {
                                     // 1. Teks sangat pendek (< 100 karakter) -> Pasti scan/gambar -> Langsung Vision Fallback!
@@ -1172,12 +1256,11 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                                 }
 
                                 if (triggerVision) {
-                                    // if (onStepCallback) onStepCallback({ icon: '👁️', label: `Mengaktifkan Gemini Vision untuk analisis visual mendalam...` });
                                     file._useVisionFallback = true;
                                     localFileContext = (localFileContext ? localFileContext + '\n\n' : '') +
-                                        `[PERINGATAN: File "${fileName}" adalah PDF berbasis gambar/scan. ` +
-                                        `Isi dokumen sedang diproses langsung melalui kemampuan visual Gemini (native vision). ` +
-                                        `Bacalah konten visualnya secara langsung dari lampiran dan jawab pertanyaan pengguna berdasarkan apa yang Anda lihat di dalamnya.]`;
+                                        (file.forceVision
+                                            ? `[INFO VISUAL: File "${fileName}" adalah PDF bertabel kompleks/RKA. Ekstrak dan baca seluruh kolom tabelnya langsung dari lampiran PDF visual agar baris dan kolom tetap sejajar tanpa distorsi.]`
+                                            : `[PERINGATAN: File "${fileName}" adalah PDF berbasis gambar/scan. Isi dokumen sedang diproses langsung melalui kemampuan visual Gemini (native vision). Bacalah konten visualnya secara langsung dari lampiran dan jawab pertanyaan pengguna berdasarkan apa yang Anda lihat di dalamnya.]`);
                                     continue; // Lewati seluruh pipeline pemotongan teks murni
                                 }
                             }
@@ -1201,20 +1284,19 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                                 generateMasterSummaryInBackground(fileHash, fileName, extractedText, apiKey);
                             }
 
-                            if (onStepCallback) onStepCallback({ icon: '🧠', label: `Menjalankan Hybrid RAG pencarian relevansi...` });
+                            await sessionFileContextService.registerSessionFile(session_id, fileHash, fileName);
 
-                            if (isSummaryRequest(userMessage)) {
-                                const summaryToUse = cachedSummary || extractedText.substring(0, 15000);
-                                const label = cachedSummary ? 'Menggunakan Ringkasan Induk instan' : 'Mengekstrak porsi utama berkas';
-                                if (onStepCallback) onStepCallback({ icon: '📋', label: `${label}...` });
-
-                                localFileContext = (localFileContext ? localFileContext + '\n\n' : '') + 
-                                    `RINGKASAN INDUK DOKUMEN (NAMA FILE: "${fileName}", HASH: "${fileHash}"):\n${summaryToUse}`;
-                            } else {
-                                const hybridContext = await retrieveHybridContext(fileHash, userMessage, onStepCallback);
-                                localFileContext = (localFileContext ? localFileContext + '\n\n' : '') + 
-                                    `KONTEKS DOKUMEN (NAMA FILE: "${fileName}", HASH: "${fileHash}"):\n${hybridContext}`;
-                            }
+                            const smartBlock = await sessionFileContextService.buildSmartFileContext({
+                                fileHash,
+                                fileName,
+                                extractedText,
+                                cachedSummary,
+                                userMessage,
+                                isSummaryReq: isSummaryRequest(userMessage),
+                                retrieveHybridContext,
+                                onStepCallback
+                            });
+                            localFileContext = (localFileContext ? localFileContext + '\n\n' : '') + smartBlock;
                         } catch (err) {
                             console.error(`[Gemini] Error processing document ${fileName}:`, err);
                             if (onStepCallback) onStepCallback({ icon: '❌', label: `Gagal membaca dokumen: ${err.message}` });
@@ -1222,7 +1304,27 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                                 `DATA FILE (ERROR) - NAMA FILE: "${fileName}":\nGagal memproses file: ${err.message}.`;
                         }
                     }
-                }                const parts = [];
+                }
+
+                // Follow-up tanpa upload ulang: muat konteks file yang pernah diunggah pada sesi ini
+                if (attachmentList.length === 0 && session_id && !localFileContext) {
+                    localFileContext = await sessionFileContextService.getSessionFollowUpContext({
+                        sessionId: session_id,
+                        userMessage,
+                        isSummaryReq: isSummaryRequest(userMessage),
+                        retrieveHybridContext,
+                        onStepCallback
+                    });
+                }
+
+                // Lapis 2 Content Fingerprinting: pastikan fallback Gemini Paid juga memakai Protokol Audit 6 Dimensi saat DeepSeek down
+                const isRkaDoc = sessionFileContextService.detectRkaOrPlanningContent(localFileContext) ||
+                    /RKA|DPA|RKPD|RPJMD|Renstra|Renja|Rincian Belanja|SSH|SBU/i.test(`${userMessage} ${(attachmentList || []).map(f => f.name || '').join(' ')}`);
+                if (isRkaDoc && (localFileContext || (attachmentList && attachmentList.length > 0)) && !userMessage.includes('PROTOKOL AUDIT MENDALAM DOKUMEN PERENCANAAN')) {
+                    localFileContext = `${sessionFileContextService.getRkaAuditPromptBlock()}\n\n${localFileContext}`;
+                }
+
+                const parts = [];
                 let userText = userMessage;
 
                 let unsupportedWarnings = [];
@@ -1320,7 +1422,8 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     for (const call of response.functionCalls()) {
                         const excelFile = attachmentList.find(f => f.mimeType?.includes('excel') || f.mimeType?.includes('spreadsheetml'));
                         const excelBase64 = excelFile ? excelFile.base64 : null;
-                        const docxFile = attachmentList.find(f => f.mimeType?.includes('wordprocessingml') || f.mimeType?.includes('msword') || f.name?.toLowerCase().endsWith('.docx') || f.name?.toLowerCase().endsWith('.doc'));
+                        const docxFiles = attachmentList.filter(f => f.mimeType?.includes('wordprocessingml') || f.mimeType?.includes('msword') || f.name?.toLowerCase().endsWith('.docx') || f.name?.toLowerCase().endsWith('.doc'));
+                        const docxFile = docxFiles[0];
                         const docxBase64 = docxFile ? docxFile.base64 : null;
                         
                         // UI Feedback
@@ -1337,7 +1440,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                             }
                         }
 
-                        let res = await toolFunctions[call.name]({ ...call.args, instansi_id, month, year }, { baseUrl, excelBase64, docxBase64, app_id: 1, session_id, onStepCallback });
+                        let res = await toolFunctions[call.name]({ ...call.args, instansi_id, month, year }, { baseUrl, excelBase64, docxBase64, docxFiles, app_id: 1, session_id, onStepCallback });
                         
                         if (res.success && res.download_url) {
                             const actualFileName = res.download_url.split('/').pop();
@@ -1365,23 +1468,29 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         });
                     }
                     try {
+                        let loopTurnText = '';
                         resultStream = await chat.sendMessageStream(callResponses, signal ? { signal } : undefined);
                         for await (const chunk of resultStream.stream) {
                             try {
                                 const text = extractVisibleText(chunk);
-                                if (text && onStepCallback) {
-                                    onStepCallback({ type: 'message_chunk', text });
+                                if (text) {
+                                    loopTurnText += text;
+                                    if (onStepCallback) onStepCallback({ type: 'message_chunk', text });
                                 }
                             } catch (e) {}
                         }
                         response = await resultStream.response;
+                        if (loopTurnText) responseText = loopTurnText;
                     } catch (loopErr) {
                         console.error('[Gemini] Tool response streaming error:', loopErr.message);
                         break;
                     }
                 }
 
-                let finalResponseText = extractVisibleText(response);
+                let finalResponseText = extractVisibleText(response) || responseText || '';
+                if (!finalResponseText.trim() && generatedDocLinks.length === 0 && generatedChartMarkers.length === 0) {
+                    throw new Error('Empty visible response from Gemini');
+                }
                 
                 // --- AUTO-LINK INJECTION (v4.5.6) ---
                 // Pastikan link download selalu muncul di akhir jawaban jika AI lupa menuliskannya
@@ -1408,7 +1517,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     console.warn(`[Gemini] Error encountered (Attempt ${attempts}): ${error.message}. Status: ${status}. Retrying alternate keys...`);
                     
                     // Add a small delay to avoid slamming the next key immediately (esp. if 429)
-                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    await new Promise(resolve => setTimeout(resolve, 500));
 
                     // Retrying with another key of the same preferred type (if any) or any other healthy key
                     excludedKeys.push(apiKey);

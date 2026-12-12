@@ -11,6 +11,7 @@ const knowledgeTool = require('./knowledgeTool');
 const codeAgent = require('./codeAgentService');
 const nayaxaPromptService = require('./nayaxaPromptService');
 const docxTableUpdater = require('./docxTableUpdater');
+const sessionFileContextService = require('./sessionFileContextService');
 const pptxService = require('./pptxService');
 
 const _keyCache = { data: null, ts: 0, ttl: 120000 }; // 2 minutes cache
@@ -250,18 +251,45 @@ const toolFunctions = {
         const jsonResult = await nayaxaStandalone.executeSystemQuery(query);
         return { database_result: jsonResult };
     },
-    scan_document_tables: async (args, { docxBase64, excelBase64 }) => {
+    scan_document_tables: async ({ target_filename, doc_index } = {}, { docxBase64, excelBase64, docxFiles = [] }) => {
         try {
-            const base64 = docxBase64 || excelBase64;
+            let selected = null;
+            if (docxFiles.length > 0) {
+                if (target_filename) {
+                    const q = target_filename.toLowerCase();
+                    selected = docxFiles.find(f => (f.name || '').toLowerCase().includes(q));
+                } else if (doc_index && docxFiles[doc_index - 1]) {
+                    selected = docxFiles[doc_index - 1];
+                } else {
+                    selected = docxFiles[0];
+                }
+            }
+            const base64 = (selected && selected.base64) || docxBase64 || excelBase64;
             if (!base64) return { success: false, error: 'Tidak ada dokumen DOCX yang ditemukan dalam konteks percakapan.' };
-            return await docxTableUpdater.getTableSummary(base64);
+            const result = await docxTableUpdater.getTableSummary(base64);
+            if (docxFiles.length > 1) {
+                result.attached_docx_files = docxFiles.map((f, i) => ({ doc_index: i + 1, name: f.name || `dokumen_${i + 1}.docx` }));
+                result.scanned_file = selected?.name || 'dokumen_1.docx';
+            }
+            return result;
         } catch (err) {
             return { success: false, error: err.message };
         }
     },
-    update_document_tables: async ({ updates_json, filename }, { docxBase64, excelBase64, baseUrl }) => {
+    update_document_tables: async ({ updates_json, filename, target_filename, doc_index }, { docxBase64, excelBase64, docxFiles = [], baseUrl }) => {
         try {
-            const base64 = docxBase64 || excelBase64;
+            let selected = null;
+            if (docxFiles.length > 0) {
+                if (target_filename) {
+                    const q = target_filename.toLowerCase();
+                    selected = docxFiles.find(f => (f.name || '').toLowerCase().includes(q));
+                } else if (doc_index && docxFiles[doc_index - 1]) {
+                    selected = docxFiles[doc_index - 1];
+                } else {
+                    selected = docxFiles[0];
+                }
+            }
+            const base64 = (selected && selected.base64) || docxBase64 || excelBase64;
             if (!base64) return { success: false, error: 'Tidak ada dokumen DOCX yang ditemukan dalam konteks percakapan.' };
             const result = await docxTableUpdater.updateDocumentTables(base64, updates_json, filename);
             if (result.success) {
@@ -472,17 +500,26 @@ const DEEPSEEK_TOOLS = [
     } },
     { type: "function", function: {
         name: "scan_document_tables",
-        description: "Memindai dan membaca struktur semua tabel di dalam dokumen DOCX yang diunggah user. Gunakan tool ini PERTAMA KALI sebelum update_document_tables.",
-        parameters: { type: "object", properties: {}, required: [] }
-    }},
-    { type: "function", function: {
-        name: "update_document_tables",
-        description: "Memperbarui data di dalam tabel-tabel dokumen DOCX berdasarkan mapping yang telah dianalisis. WAJIB dipanggil setelah scan_document_tables.",
+        description: "Memindai dan membaca struktur semua tabel di dalam dokumen DOCX/template yang diunggah user (termasuk baris kosong dan sel key-value). Gunakan tool ini PERTAMA KALI sebelum update_document_tables.",
         parameters: {
             type: "object",
             properties: {
-                updates_json: { type: "string", description: "JSON Array berisi daftar update. Format: [{\"table_id\": 1, \"row_label\": \"Nama Program\", \"column_header\": \"Realisasi\", \"new_value\": \"450000000\"}]" },
-                filename: { type: "string", description: "Nama file output DOCX" }
+                target_filename: { type: "string", description: "Opsional: nama file DOCX target jika user mengunggah lebih dari 1 file DOCX." },
+                doc_index: { type: "number", description: "Opsional: urutan file DOCX (mulai dari 1) jika user mengunggah lebih dari 1 file DOCX." }
+            },
+            required: []
+        }
+    }},
+    { type: "function", function: {
+        name: "update_document_tables",
+        description: "Mengisi atau memperbarui sel tabel langsung di dalam template DOCX asli (in-place XML) dengan tetap menjaga layout, border, shading warna, serta membuka kunci template agar kompatibel dengan Word/Office 2016. WAJIB dipanggil setelah scan_document_tables.",
+        parameters: {
+            type: "object",
+            properties: {
+                updates_json: { type: "string", description: "JSON Array berisi daftar update sel. Format disarankan: [{\"target_table_id\": 1, \"row_index\": 0, \"col_index\": 1, \"new_value\": \"Isi baru\"}]. Mendukung \\n (baris baru), **teks** (bold), dan ~~teks~~ (coret/strikethrough). Bisa juga memakai target_row_label & target_column." },
+                filename: { type: "string", description: "Nama file output DOCX" },
+                target_filename: { type: "string", description: "Opsional: nama file DOCX sumber jika user mengunggah lebih dari 1 file DOCX." },
+                doc_index: { type: "number", description: "Opsional: urutan file DOCX sumber (mulai dari 1) jika user mengunggah lebih dari 1 file DOCX." }
             },
             required: ["updates_json", "filename"]
         }
@@ -605,7 +642,7 @@ const TOOL_STEP_LABELS = {
     execute_database_update:   { icon: '🛠️', label: 'Memodifikasi database...' },
 };
 
-const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false) => {
+const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false, activeRegion = '') => {
     if (coding_mode) return true;
     const recentHistoryText = prevHistory.slice(-3).map(h => {
         if (typeof h.content === 'string') return h.content;
@@ -615,7 +652,9 @@ const checkNeedSchema = (userMessage, prevHistory = [], coding_mode = false) => 
         return '';
     }).join(' ');
     const combinedText = (userMessage + ' ' + recentHistoryText).toLowerCase();
-    return /database|sql|query|tabel|table|pegawai|absen|kehadiran|kegiatan|aktivitas|ranking|bidang|jabatan|rekap|statistik|data|jumlah|scoring/i.test(combinedText);
+    const regionNameClean = (activeRegion || '').split(',')[0].replace(/^(kabupaten|kab\.?|kota)\s+/i, '').trim().toLowerCase();
+    const hasRegionMention = regionNameClean && combinedText.includes(regionNameClean);
+    return hasRegionMention || /database|sql|query|tabel|table|pegawai|absen|kehadiran|kegiatan|aktivitas|ranking|bidang|jabatan|rekap|statistik|data|jumlah|scoring|ipm|hls|rls|uhh|ahh|pdrb|tpt|kemiskinan|gini|makro|dinas|opd|instansi|anggaran|belanja|realisasi/i.test(combinedText);
 };
 
 // --- HELPER CHUNKING & RELEVANCE SCORING (TF-IDF Hybrid style) ---
@@ -844,7 +883,7 @@ const loadDynamicEngineConfig = async (instansiId) => {
 };
 
 const nayaxaDeepSeekService = {
-    chatWithNayaxa: async (userMessage, files, instansi_id, month, year, prevHistory = [], user_name = "Pengguna", profil_id = null, fileContext = '', current_page = '', page_title = '', baseUrl = '', fullDate = '', nama_instansi = 'N/A', personaPromptSnippet = '', userProfile = null, lastActivityContext = null, coding_mode = false, session_id = null, onStepCallback = null, signal = null, customTools = null) => {
+    chatWithNayaxa: async (userMessage, files, instansi_id, month, year, prevHistory = [], user_name = "Pengguna", profil_id = null, fileContext = '', current_page = '', page_title = '', baseUrl = '', fullDate = '', nama_instansi = 'N/A', personaPromptSnippet = '', userProfile = null, lastActivityContext = null, coding_mode = false, session_id = null, onStepCallback = null, signal = null, customTools = null, active_region = 'Kabupaten Bogor, Provinsi Jawa Barat') => {
         if (signal?.aborted) return 'Request aborted.';
         try {
             // --- STANDALONE GREETING INTERCEPTOR (v4.6.5) ---
@@ -898,12 +937,12 @@ const nayaxaDeepSeekService = {
                 return reply;
             }
 
-            const apiKey = process.env.NAYAXA_DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY;
+            const apiKey = await getApiKey();
 
             // Load dynamic configurations, personas, and tools
             const dynamicEngine = await loadDynamicEngineConfig(instansi_id);
             
-            const needSchema = checkNeedSchema(userMessage, prevHistory, coding_mode);
+            const needSchema = checkNeedSchema(userMessage, prevHistory, coding_mode, active_region);
             let schemaMapString = "[DATABASE SCHEMA] Skema database lengkap hanya dilampirkan jika terdeteksi pertanyaan berbasis data/statistik.";
             let glossaryString = "[GLOSSARY] Glosarium resmi hanya dilampirkan jika terdeteksi pertanyaan berbasis data/statistik.";
 
@@ -929,9 +968,17 @@ const nayaxaDeepSeekService = {
             6. PENCARIAN BERTINGKAT: 
                - Step 1: 'execute_sql_query' (Internal Data).
                - Step 2: 'search_files_and_knowledge' (Internal Documents).
-               -            7. SELF-CORRECTION: Abaikan berita tahun 2018-2022 jika mencari status pejabat saat ini. Prioritaskan Kabinet Merah Putih (2024-2029).`) + 
+               -            7. SELF-CORRECTION: Abaikan berita tahun 2018-2022 jika mencari status pejabat saat ini. Prioritaskan Kabinet Merah Putih (2024-2029).
+            8. WILAYAH AKTIF DASHBOARD (${active_region}):
+               - Seluruh data internal database dashboard & dokumen internal adalah data resmi milik ${active_region} (termasuk Dinas/OPD, pegawai, anggaran, dan indikator makro daerahnya).
+               - Jika pertanyaan menyangkut ${active_region} (seperti IPM, HLS, RLS, kemiskinan, OPD/dinas, anggaran, atau perbandingan dengan daerah lain), WAJIB periksa database & dokumen internal terlebih dahulu ('execute_sql_query' dan 'search_files_and_knowledge') sebelum mencari ke internet.
+               - Untuk daerah pembanding di luar ${active_region}, gunakan 'search_internet' untuk mengambil data terbarunya.`) + 
             `\n${dynamicEngine.routesGuide}` + 
             `\n
+            WILAYAH AKTIF DASHBOARD SAAT INI: ${active_region}.
+            - Seluruh data internal database dashboard & dokumen internal adalah data resmi milik ${active_region} (termasuk Dinas/OPD, pegawai, anggaran, dan indikator makro daerahnya).
+            - Jika pertanyaan menyangkut ${active_region} (seperti IPM, HLS, RLS, kemiskinan, OPD/dinas, anggaran, atau perbandingan dengan daerah lain), WAJIB periksa database & dokumen internal terlebih dahulu ('execute_sql_query' dan 'search_files_and_knowledge') sebelum mencari ke internet.
+            - Untuk daerah pembanding di luar ${active_region}, gunakan 'search_internet' untuk mengambil data terbarunya.
             PROTOKOL AI DOCUMENT WORKSTATION (EDITOR MODE):
             - Jika user mengirimkan pesan dengan awalan [NAYAXA_EDITOR_FEEDBACK], ini berarti Anda sedang berada di mode perbaikan dokumen di Workstation.
             - TUGAS ANDA: Pilihlah tool yang sesuai dengan jenis dokumen yang sedang dibuka:
@@ -981,13 +1028,13 @@ const nayaxaDeepSeekService = {
             - DILARANG KERAS menggunakan pengetahuan internal untuk 'mengisi' konten dokumen yang tidak terbaca.
             
             Identitas USER: ${user_name} dari Instansi: ${nama_instansi} (ID: ${instansi_id}). 
-            ATURAN MENYAPA: Sapa user dengan namanya (${user_name}).
+            ATURAN MENYAPA: JANGAN memulai jawaban dengan salam pembuka ("Halo", "Selamat pagi/siang/sore/malam") apabila user langsung memberikan tugas atau pertanyaan—langsung jawab ke inti pembahasan. HANYA menyapa balik (dengan nama ${user_name} dan salam sesuai WAKTU AKTIF) jika user menyapa lebih dulu.
             PENTING: DILARANG KERAS menyebutkan atau memunculkan "ID", "NIP", "Profil ID", "Instansi ID", atau angka identitas teknis lainnya dalam percakapan (seperti: "ID: 151", "ID: 66", "id_kegiatan: 42", dsb) kecuali user bertanya secara spesifik. 
             - Jika Anda mengambil data dari database, Anda WAJIB MEMBERSIHKAN (sanitasi) semua kolom ID sebelum menyajikan tabel atau list ke user. 
             - Untuk 'Lampiran', jangan tampilkan ID-nya. Jika tersedia, sebutkan "Tersedia" atau berikan link (jika ada). Jangan pernah menulis "(ID: 66)".
             - Fokuslah pada interaksi yang manusiawi, ramah, dan profesional.
             ${personaPromptSnippet}
-            ${lastActivityContext ? `\nKONTEKS AKTIVITAS TERAKHIR USER: "${lastActivityContext}"\nSapa user dengan hangat dan hubungkan kalimat pembuka/pertanyaan Anda dengan aktivitas tersebut secara proaktif (Predictive Greeting).\n` : ''}
+            ${lastActivityContext ? `\nKONTEKS AKTIVITAS TERAKHIR USER: "${lastActivityContext}" (gunakan sebagai konteks jika relevan tanpa salam pembuka bila user langsung memberi tugas).\n` : ''}
             WAKTU AKTIF: ${fullDate}. Selalu gunakan nilai ini sebagai filter waktu default dan referensi sapaan waktu (Pagi/Siang/Sore/Malam).
             ATURAN SALAM PEMBUKA BERDASARKAN WAKTU (WAJIB DIPATUHI): Periksa jam pada WAKTU AKTIF di atas sebelum memberikan salam pembuka. Gunakan panduan berikut secara ketat:
             - Pukul 04:00 s.d. 10:59: "Selamat pagi"
@@ -1076,13 +1123,13 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
             - DILARANG KERAS menggunakan pengetahuan internal untuk 'mengisi' konten dokumen yang tidak terbaca.
             
             Identitas USER: ${user_name} dari Instansi: ${nama_instansi} (ID: ${instansi_id}). 
-            ATURAN MENYAPA: Sapa user dengan namanya (${user_name}).
+            ATURAN MENYAPA: JANGAN memulai jawaban dengan salam pembuka ("Halo", "Selamat pagi/siang/sore/malam") apabila user langsung memberikan tugas atau pertanyaan—langsung jawab ke inti pembahasan. HANYA menyapa balik (dengan nama ${user_name} dan salam sesuai WAKTU AKTIF) jika user menyapa lebih dulu.
             PENTING: DILARANG KERAS menyebutkan atau memunculkan "ID", "NIP", "Profil ID", "Instansi ID", atau angka identitas teknis lainnya dalam percakapan (seperti: "ID: 151", "ID: 66", "id_kegiatan: 42", dsb) kecuali user bertanya secara spesifik. 
             - Jika Anda mengambil data dari database, Anda WAJIB MEMBERSIHKAN (sanitasi) semua kolom ID sebelum menyajikan tabel atau list ke user. 
             - Untuk 'Lampiran', jangan tampilkan ID-nya. Jika tersedia, sebutkan "Tersedia" atau berikan link (jika ada). Jangan pernah menulis "(ID: 66)".
             - Fokuslah pada interaksi yang manusiawi, ramah, dan profesional.
             ${personaPromptSnippet}
-            ${lastActivityContext ? `\nKONTEKS AKTIVITAS TERAKHIR USER: "${lastActivityContext}"\nSapa user dengan hangat dan hubungkan kalimat pembuka/pertanyaan Anda dengan aktivitas tersebut secara proaktif (Predictive Greeting).\n` : ''}
+            ${lastActivityContext ? `\nKONTEKS AKTIVITAS TERAKHIR USER: "${lastActivityContext}" (gunakan sebagai konteks jika relevan tanpa salam pembuka bila user langsung memberi tugas).\n` : ''}
             PENTING - ADAPTASI FORMALITAS: Sesuaikan tingkat formalitas Anda dengan Profil Kepribadian User di atas. Jika user terbiasa santai (Gue/Lo, Gw/Lu, Ane/Ente), Anda diperbolehkan menggunakan gaya bicara yang serupa (casual-professional) namun tetap sopan, ceria, dan membantu. Jangan gunakan emoji. Jika user formal, tetaplah sangat formal (Saya/Anda).
             
             ATURAN GRAFIK: Jika user meminta grafik/chart, Anda WAJIB menggunakan tool 'generate_chart'. JANGAN PERNAH memberikan kode Python atau CSV mentah. Gunakan tool tersebut untuk membuat visualisasi interaktif.
@@ -1309,23 +1356,19 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                             generateMasterSummaryInBackground(fileHash, fileName, extractedText, apiKey);
                         }
 
-                        // 3. HYBRID RAG ROUTER (Semantic & Summary routing)
-                        if (onStepCallback) onStepCallback({ icon: '🧠', label: `Menjalankan Hybrid RAG pencarian relevansi...` });
+                        await sessionFileContextService.registerSessionFile(session_id, fileHash, fileName);
 
-                        if (isSummaryRequest(userMessage)) {
-                            // SUMMARY REQUEST: Use Master Summary
-                            const summaryToUse = cachedSummary || extractedText.substring(0, 15000);
-                            const label = cachedSummary ? 'Menggunakan Ringkasan Induk instan' : 'Mengekstrak porsi utama berkas';
-                            if (onStepCallback) onStepCallback({ icon: '📋', label: `${label}...` });
-
-                            fileContext = (fileContext ? fileContext + '\n\n' : '') + 
-                                `RINGKASAN INDUK DOKUMEN (NAMA FILE: "${fileName}", HASH: "${fileHash}"):\n${summaryToUse}`;
-                        } else {
-                            // SPECIFIC QUESTION: Retrieve hybrid context (raw chunks + existing insights)
-                            const hybridContext = await retrieveHybridContext(fileHash, userMessage, onStepCallback);
-                            fileContext = (fileContext ? fileContext + '\n\n' : '') + 
-                                `KONTEKS DOKUMEN (NAMA FILE: "${fileName}", HASH: "${fileHash}"):\n${hybridContext}`;
-                        }
+                        const smartBlock = await sessionFileContextService.buildSmartFileContext({
+                            fileHash,
+                            fileName,
+                            extractedText,
+                            cachedSummary,
+                            userMessage,
+                            isSummaryReq: isSummaryRequest(userMessage),
+                            retrieveHybridContext,
+                            onStepCallback
+                        });
+                        fileContext = (fileContext ? fileContext + '\n\n' : '') + smartBlock;
 
                     } catch (err) {
                         console.error(`[DeepSeek] Error processing document ${fileName}:`, err);
@@ -1339,6 +1382,24 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                 } else {
                     console.warn(`[DeepSeek] Unsupported file type detected or skipped: ${mimeType} (${file.name})`);
                 }
+            }
+
+            // Follow-up tanpa upload ulang: muat konteks file yang pernah diunggah pada sesi ini
+            if (attachmentList.length === 0 && session_id && !fileContext) {
+                fileContext = await sessionFileContextService.getSessionFollowUpContext({
+                    sessionId: session_id,
+                    userMessage,
+                    isSummaryReq: isSummaryRequest(userMessage),
+                    retrieveHybridContext,
+                    onStepCallback
+                });
+            }
+
+            // Lapis 2 Content Fingerprinting: jika isi dokumen terdeteksi RKA/Perencanaan, aktifkan Protokol Audit 6 Dimensi
+            const isRkaDoc = sessionFileContextService.detectRkaOrPlanningContent(fileContext) ||
+                /RKA|DPA|RKPD|RPJMD|Renstra|Renja|Rincian Belanja|SSH|SBU/i.test(`${userMessage} ${(attachmentList || []).map(f => f.name || '').join(' ')}`);
+            if (isRkaDoc && fileContext && !userMessage.includes('PROTOKOL AUDIT MENDALAM DOKUMEN PERENCANAAN')) {
+                fileContext = `${sessionFileContextService.getRkaAuditPromptBlock()}\n\n${fileContext}`;
             }
 
             let messages = [{ role: "system", content: systemInstruction }];
@@ -1393,7 +1454,8 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                     ? [...(dynamicEngine.dynamicTools || DEEPSEEK_TOOLS), ...CODING_AGENT_TOOLS] 
                     : (dynamicEngine.dynamicTools || DEEPSEEK_TOOLS));
 
-            const targetModel = process.env.DEEPSEEK_MODEL || dynamicEngine.configMap.DEFAULT_LLM_MODEL || "deepseek-v4-flash";
+            let targetModel = process.env.DEEPSEEK_MODEL || dynamicEngine.configMap.DEFAULT_LLM_MODEL || "deepseek-chat";
+            if (targetModel === 'deepseek-v4-flash') targetModel = 'deepseek-chat';
 
             // --- STREAMING-ENABLED API CALL ---
             const callDeepSeekStream = async (msgs, isToolLoop = false) => {
@@ -1452,10 +1514,9 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                                 const delta = data.choices[0]?.delta;
                                 if (!delta) continue;
 
-                                // 1. Handle Reasoning/Thought
+                                // 1. Handle Reasoning/Thought (disimpan internal untuk tool-call, tidak di-stream ke widget)
                                 if (delta.reasoning_content) {
                                     currentThought += delta.reasoning_content;
-                                    if (onStepCallback) onStepCallback({ type: 'thought', text: delta.reasoning_content });
                                 }
 
                                 // 2. Handle Content (Final Answer)
@@ -1588,9 +1649,10 @@ PROFIL USER: Nama ${user_name}, Instansi ID ${instansi_id}.
                             
                             const excelFile = attachmentList.find(f => f.mimeType?.includes('spreadsheetml') || f.mimeType?.includes('excel') || f.mimeType?.includes('officedocument.spreadsheetml.sheet'));
                             const excelBase64 = excelFile ? excelFile.base64 : null;
-                            const docxFile = attachmentList.find(f => f.mimeType?.includes('wordprocessingml') || f.mimeType?.includes('msword') || f.name?.toLowerCase().endsWith('.docx') || f.name?.toLowerCase().endsWith('.doc'));
+                            const docxFiles = attachmentList.filter(f => f.mimeType?.includes('wordprocessingml') || f.mimeType?.includes('msword') || f.name?.toLowerCase().endsWith('.docx') || f.name?.toLowerCase().endsWith('.doc'));
+                            const docxFile = docxFiles[0];
                             const docxBase64 = docxFile ? docxFile.base64 : null;
-                            res = await toolFunctions[fn]({ ...args, instansi_id, month, year }, { excelBase64, docxBase64, baseUrl, session_id, signal, onStepCallback, app_id: 1 });
+                            res = await toolFunctions[fn]({ ...args, instansi_id, month, year }, { excelBase64, docxBase64, docxFiles, baseUrl, session_id, signal, onStepCallback, app_id: 1 });
                             
                             if (res.success && res.download_url) {
                                 const actualFileName = res.download_url.split('/').pop();

@@ -59,6 +59,61 @@ const sanitizeForPDFKit = (text) => {
 };
 
 /**
+ * Decode [NAYAXA_CHART] payload (Base64 or JSON) into normalized { title, type, unit, labels, datasets }
+ */
+const parseChartSpecPayload = (rawPayload) => {
+    try {
+        let jsonStr = String(rawPayload || '').trim();
+        if (!jsonStr.startsWith('{')) {
+            jsonStr = Buffer.from(jsonStr, 'base64').toString('utf8');
+        }
+        const spec = JSON.parse(jsonStr);
+        const title = spec.title || 'Grafik Data';
+        const type = (spec.type || 'bar').toLowerCase();
+        const unit = spec.unit || '';
+        let labels = [];
+        let datasets = [];
+
+        if (Array.isArray(spec.series) && spec.series.length > 0) {
+            labels = (spec.series[0].data || []).map(d => String(d.label || ''));
+            datasets = spec.series.map(s => ({
+                name: String(s.name || 'Nilai'),
+                values: (s.data || []).map(d => Number(d.value) || 0)
+            }));
+        } else if (Array.isArray(spec.data) && spec.data.length > 0) {
+            labels = spec.data.map(d => String(d.label || ''));
+            datasets = [{
+                name: unit ? `Nilai (${unit})` : 'Nilai',
+                values: spec.data.map(d => Number(d.value) || 0)
+            }];
+        }
+        if (labels.length === 0 || datasets.length === 0) return null;
+        return { title, type, unit, labels, datasets };
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * Ubah [NAYAXA_CHART]...[/NAYAXA_CHART] menjadi tabel Markdown rapi untuk ekspor Word
+ */
+const replaceChartsWithMarkdownTables = (text) => {
+    if (!text || typeof text !== 'string') return text || '';
+    return text.replace(/\[NAYAXA_CHART\]([\s\S]*?)\[\/NAYAXA_CHART\]/g, (_, payload) => {
+        const parsed = parseChartSpecPayload(payload);
+        if (!parsed) return '\n[Grafik Data]\n';
+        const unitNote = parsed.unit ? ` (${parsed.unit})` : '';
+        const headerCols = ['Kategori / Periode', ...parsed.datasets.map(ds => ds.name)];
+        const sepCols = headerCols.map(() => '---');
+        const rows = parsed.labels.map((lbl, idx) => {
+            const vals = parsed.datasets.map(ds => String(ds.values[idx] ?? '-'));
+            return `| ${lbl} | ${vals.join(' | ')} |`;
+        });
+        return `\n### Grafik: ${parsed.title}${unitNote}\n| ${headerCols.join(' | ')} |\n| ${sepCols.join(' | ')} |\n${rows.join('\n')}\n`;
+    });
+};
+
+/**
  * Resiliently repairs truncated JSON stringified arrays resulting from LLM token limit cut-offs.
  */
 const repairTruncatedJSON = (jsonStr) => {
@@ -189,88 +244,338 @@ const exportService = {
             if (!content || !content.trim()) {
                 content = "Tidak ada konten yang diberikan untuk laporan ini. Silakan berikan instruksi lebih detail kepada Nayaxa.";
             }
-            const doc = new PDFDocument({ margin: 50, bufferPages: true });
+            const doc = new PDFDocument({
+                size: 'A4',
+                margins: { top: 55, bottom: 65, left: 50, right: 50 },
+                bufferPages: true
+            });
             doc.on('error', (err) => {
                 console.error('[PDF:CRITICAL] Document Error:', err);
                 reject(err);
             });
-            // Sanitize filename and prevent double extension (.pdf.pdf)
+
             let cleanName = filename.replace(/\.pdf$/i, '').trim();
             const sanitized = cleanName.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '');
-            const safe = `${sanitized}.pdf`;
+            const safe = `${sanitized || 'laporan'}.pdf`;
             const p = path.join(EXPORT_DIR, safe);
             const s = fs.createWriteStream(p);
-            
+
             s.on('error', (err) => {
                 console.error('[PDF:STREAM] Write Stream Error:', err);
                 reject(err);
             });
 
             doc.pipe(s);
-            
-            // Start writing from the top margin
-            doc.x = 50;
-            doc.y = 50;
 
-            // Content (Smart PDFKit Parser)
-            let cleanRaw = content.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '');
-            // Collapse 3 or more consecutive newlines into exactly 2 (which equals 1 empty line spacing) and trim trailing spaces
-            cleanRaw = cleanRaw.replace(/\n{3,}/g, '\n\n').trim();
-            const lines = cleanRaw.split('\n');
-            
-            for (let i = 0; i < lines.length; i++) {
-                let line = lines[i].trim();
-                if (!line) { 
-                    doc.moveDown(0.5); 
-                    continue; 
+            const pageWidth = doc.page.width - 100; // 50 left + 50 right margin
+            const bottomLimit = doc.page.height - 70;
+
+            const ensureSpace = (neededHeight = 24) => {
+                if (doc.y + neededHeight > bottomLimit) {
+                    doc.addPage();
+                    doc.x = 50;
+                    doc.y = 55;
                 }
+            };
 
-                // Strip bold markers for PDF (PDFKit doesn't support easy inline bold)
-                let cleanLine = line.replace(/\*\*/g, '').replace(/__/g, '').replace(/`/g, '');
-
-                // Sanitize for PDFKit to prevent character encoding/font crashes
-                cleanLine = sanitizeForPDFKit(cleanLine);
-                if (!cleanLine.trim()) continue;
-
-                // Smart Heading Detection
-                if (cleanLine.startsWith('# ')) {
-                    doc.font('Helvetica-Bold').fontSize(16).fillColor('#1E293B').text(cleanLine.replace(/^# /, ''), { align: 'left' });
-                    doc.moveDown(0.3);
-                } else if (cleanLine.startsWith('## ')) {
-                    doc.font('Helvetica-Bold').fontSize(14).fillColor('#4F46E5').text(cleanLine.replace(/^## /, ''), { align: 'left' });
-                    doc.moveDown(0.3);
-                } else if (cleanLine.startsWith('### ')) {
-                    doc.font('Helvetica-Bold').fontSize(12).fillColor('#334155').text(cleanLine.replace(/^### /, ''), { align: 'left' });
-                    doc.moveDown(0.3);
-                } else if (/^[0-9]+\.\s+[A-Z\s]+$/.test(cleanLine)) { 
-                    // Matches "1. DATA PENYEBAB" (Numbered + ALL CAPS)
-                    doc.font('Helvetica-Bold').fontSize(16).fillColor('#1E293B').text(cleanLine, { align: 'left' });
-                    doc.moveDown(0.3);
-                } else if (/^[A-Z]\.\s+[A-Z\s]+$/.test(cleanLine)) {
-                    // Matches "A. PENDAHULUAN"
-                    doc.font('Helvetica-Bold').fontSize(14).fillColor('#4F46E5').text(cleanLine, { align: 'left' });
-                    doc.moveDown(0.3);
-                } else if (/^[-*]\s/.test(cleanLine)) {
-                    doc.font('Helvetica').fontSize(11).fillColor('#334155').text('•  ' + cleanLine.replace(/^[-*]\s/, ''), { align: 'justify', indent: 20, lineGap: 2 });
-                } else if (/^[0-9]+\.\s/.test(cleanLine)) {
-                    doc.font('Helvetica').fontSize(11).fillColor('#334155').text(cleanLine, { align: 'justify', indent: 20, lineGap: 2 });
-                } else if (cleanLine.startsWith('|')) {
-                    doc.font('Courier').fontSize(9).fillColor('#475569').text(cleanLine, { align: 'left', indent: 10 });
-                } else {
-                    doc.font('Helvetica').fontSize(11).fillColor('#334155').text(cleanLine, { align: 'justify', lineGap: 4 });
-                }
-            }
-            
-            // Footer
-            const range = doc.bufferedPageRange(); 
-            for (let i = range.start; i < range.start + range.count; i++) {
-                doc.switchToPage(i);
-                doc.fontSize(8).fillColor('#94a3b8').text(
-                    `Halaman ${i + 1} dari ${range.count}`,
-                    50,
-                    doc.page.height - 50,
-                    { align: 'center' }
+            const cleanMarkdownInline = (str) => {
+                return sanitizeForPDFKit(
+                    String(str || '')
+                        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+                        .replace(/__/g, '')
+                        .replace(/`/g, '')
                 );
+            };
+
+            // Render teks dengan dukungan **bold** inline
+            const renderRichLine = (rawText, opts = {}) => {
+                const {
+                    fontSize = 10.5,
+                    color = '#000000',
+                    indent = 0,
+                    lineGap = 3,
+                    align = 'left',
+                    width = pageWidth - indent
+                } = opts;
+
+                const cleaned = cleanMarkdownInline(rawText);
+                const segments = cleaned.split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
+                if (segments.length === 0) return;
+
+                doc.fontSize(fontSize).fillColor(color);
+                const startX = 50 + indent;
+
+                if (segments.length === 1 && !segments[0].startsWith('**')) {
+                    doc.font('Helvetica').text(segments[0], startX, doc.y, { width, align, lineGap });
+                    return;
+                }
+
+                segments.forEach((seg, idx) => {
+                    const isBold = seg.startsWith('**') && seg.endsWith('**');
+                    const textVal = isBold ? seg.slice(2, -2) : seg;
+                    const isLast = idx === segments.length - 1;
+                    doc.font(isBold ? 'Helvetica-Bold' : 'Helvetica');
+                    if (idx === 0) {
+                        doc.text(textVal, startX, doc.y, { width, align, lineGap, continued: !isLast });
+                    } else {
+                        doc.text(textVal, { width, align, lineGap, continued: !isLast });
+                    }
+                });
+            };
+
+            // Render tabel Markdown asli dengan header indigo, zebra rows, dan border rapi
+            const drawPdfTable = (tableLines) => {
+                const parsedRows = [];
+                for (const raw of tableLines) {
+                    const trimmed = raw.trim().replace(/^\|/, '').replace(/\|$/, '');
+                    const cells = trimmed.split('|').map(c => c.trim());
+                    // Lewati baris pemisah |---|---|
+                    if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+                    parsedRows.push(cells.map(c => cleanMarkdownInline(c.replace(/\*\*/g, ''))));
+                }
+                if (parsedRows.length === 0) return;
+
+                const colCount = Math.max(...parsedRows.map(r => r.length));
+                const colWidth = pageWidth / colCount;
+                const cellPadX = 6;
+                const cellPadY = 5;
+
+                doc.moveDown(0.3);
+
+                parsedRows.forEach((row, rIdx) => {
+                    const isHeader = rIdx === 0;
+                    doc.font(isHeader ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
+
+                    let maxCellH = 16;
+                    for (let c = 0; c < colCount; c++) {
+                        const cellText = row[c] || '';
+                        const h = doc.heightOfString(cellText, { width: colWidth - cellPadX * 2 });
+                        if (h + cellPadY * 2 > maxCellH) maxCellH = h + cellPadY * 2;
+                    }
+
+                    ensureSpace(maxCellH + 4);
+                    const rowY = doc.y;
+
+                    for (let c = 0; c < colCount; c++) {
+                        const cellX = 50 + c * colWidth;
+                        const cellText = row[c] || '';
+
+                        // Tabel polos tanpa warna background (hitam putih bersih)
+                        doc.rect(cellX, rowY, colWidth, maxCellH).fillAndStroke('#FFFFFF', '#000000');
+
+                        doc.font(isHeader ? 'Helvetica-Bold' : 'Helvetica')
+                            .fontSize(9)
+                            .fillColor('#000000')
+                            .text(cellText, cellX + cellPadX, rowY + cellPadY, {
+                                width: colWidth - cellPadX * 2,
+                                height: maxCellH - cellPadY,
+                                align: isHeader ? 'center' : 'left'
+                            });
+                    }
+
+                    doc.x = 50;
+                    doc.y = rowY + maxCellH;
+                });
+
+                doc.moveDown(0.5);
+            };
+
+            // Render grafik vektor langsung di PDFKit (Bar / Line)
+            const drawPdfVectorChart = (rawPayload) => {
+                const spec = parseChartSpecPayload(rawPayload);
+                if (!spec) return;
+
+                const chartHeight = 195;
+                ensureSpace(chartHeight + 16);
+
+                const boxX = 50;
+                const boxY = doc.y + 4;
+                const boxW = pageWidth;
+                const palette = ['#4F46E5', '#10B981', '#F59E0B', '#EF4444', '#0EA5E9'];
+
+                // Card container
+                doc.rect(boxX, boxY, boxW, chartHeight).fillAndStroke('#F8FAFC', '#CBD5E1');
+
+                // Title
+                const titleText = sanitizeForPDFKit(`${spec.title}${spec.unit ? ` (${spec.unit})` : ''}`);
+                doc.font('Helvetica-Bold').fontSize(10.5).fillColor('#0F172A')
+                    .text(titleText, boxX + 12, boxY + 10, { width: boxW - 24, align: 'center', lineBreak: false });
+
+                const plotX = boxX + 46;
+                const plotY = boxY + 34;
+                const plotW = boxW - 64;
+                const plotH = chartHeight - 72;
+
+                const allVals = spec.datasets.flatMap(d => d.values);
+                let minVal = Math.min(0, ...allVals);
+                let maxVal = Math.max(...allVals);
+                if (maxVal === minVal) maxVal = minVal + 10;
+                const valRange = maxVal - minVal;
+
+                // Gridlines & Y-axis labels
+                const gridSteps = 4;
+                doc.font('Helvetica').fontSize(7.5).fillColor('#64748B');
+                for (let g = 0; g <= gridSteps; g++) {
+                    const gy = plotY + plotH - (g / gridSteps) * plotH;
+                    const gVal = minVal + (g / gridSteps) * valRange;
+                    doc.moveTo(plotX, gy).lineTo(plotX + plotW, gy).lineWidth(0.5).strokeColor('#E2E8F0').stroke();
+                    doc.text(Number.isInteger(gVal) ? String(gVal) : gVal.toFixed(1), boxX + 4, gy - 4, {
+                        width: 38, align: 'right', lineBreak: false
+                    });
+                }
+
+                // Axes
+                doc.moveTo(plotX, plotY).lineTo(plotX, plotY + plotH).lineTo(plotX + plotW, plotY + plotH)
+                    .lineWidth(0.8).strokeColor('#94A3B8').stroke();
+
+                const n = spec.labels.length;
+                const dsCount = spec.datasets.length;
+                const groupW = plotW / Math.max(1, n);
+
+                if (spec.type === 'line') {
+                    spec.datasets.forEach((ds, dIdx) => {
+                        const color = palette[dIdx % palette.length];
+                        const pts = spec.labels.map((_, idx) => {
+                            const x = plotX + (idx + 0.5) * groupW;
+                            const y = plotY + plotH - ((ds.values[idx] - minVal) / valRange) * plotH;
+                            return { x, y, v: ds.values[idx] };
+                        });
+                        doc.lineWidth(1.8).strokeColor(color);
+                        pts.forEach((pt, idx) => {
+                            if (idx === 0) doc.moveTo(pt.x, pt.y);
+                            else doc.lineTo(pt.x, pt.y);
+                        });
+                        doc.stroke();
+                        pts.forEach((pt) => {
+                            doc.circle(pt.x, pt.y, 2.5).fill(color);
+                            doc.font('Helvetica-Bold').fontSize(7).fillColor('#1E293B')
+                                .text(String(pt.v), pt.x - 16, pt.y - 11, { width: 32, align: 'center', lineBreak: false });
+                        });
+                    });
+                } else {
+                    const barW = Math.min(28, (groupW * 0.72) / dsCount);
+                    spec.datasets.forEach((ds, dIdx) => {
+                        const color = palette[dIdx % palette.length];
+                        spec.labels.forEach((_, idx) => {
+                            const val = ds.values[idx] ?? 0;
+                            const barH = Math.max(1, ((val - minVal) / valRange) * plotH);
+                            const gx = plotX + idx * groupW + (groupW - barW * dsCount) / 2 + dIdx * barW;
+                            const gy = plotY + plotH - barH;
+                            doc.rect(gx, gy, barW - 2, barH).fill(color);
+                            doc.font('Helvetica-Bold').fontSize(7).fillColor('#1E293B')
+                                .text(String(val), gx - 6, Math.max(plotY - 10, gy - 10), { width: barW + 10, align: 'center', lineBreak: false });
+                        });
+                    });
+                }
+
+                // X-axis labels
+                doc.font('Helvetica').fontSize(7.5).fillColor('#334155');
+                spec.labels.forEach((lbl, idx) => {
+                    const lx = plotX + idx * groupW;
+                    doc.text(sanitizeForPDFKit(lbl), lx + 2, plotY + plotH + 5, {
+                        width: Math.max(20, groupW - 4), align: 'center', lineBreak: false
+                    });
+                });
+
+                doc.x = 50;
+                doc.y = boxY + chartHeight + 10;
+            };
+
+            // Pisahkan blok teks dan [NAYAXA_CHART] agar grafik digambar sebagai vektor
+            const chartSplitRegex = /(\[NAYAXA_CHART\][\s\S]*?\[\/NAYAXA_CHART\])/g;
+            const rawChunks = content.split(chartSplitRegex);
+
+            for (const chunk of rawChunks) {
+                if (!chunk) continue;
+                const chartMatch = chunk.match(/^\[NAYAXA_CHART\]([\s\S]*?)\[\/NAYAXA_CHART\]$/);
+                if (chartMatch) {
+                    drawPdfVectorChart(chartMatch[1]);
+                    continue;
+                }
+
+            let cleanRaw = chunk
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/<[^>]*>/g, '')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+
+            const lines = cleanRaw.split('\n');
+            let i = 0;
+
+            while (i < lines.length) {
+                let line = lines[i].trim();
+                if (!line) {
+                    doc.moveDown(0.35);
+                    i++;
+                    continue;
+                }
+
+                // Kumpulkan blok tabel Markdown
+                if (line.startsWith('|')) {
+                    const tableLines = [];
+                    while (i < lines.length && lines[i].trim().startsWith('|')) {
+                        tableLines.push(lines[i].trim());
+                        i++;
+                    }
+                    drawPdfTable(tableLines);
+                    continue;
+                }
+
+                // Hilangkan garis pemisah horizontal ---
+                if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+                    i++;
+                    continue;
+                }
+
+                // Headings (hitam semua, tanpa warna ungu)
+                if (line.startsWith('# ')) {
+                    ensureSpace(28);
+                    doc.font('Helvetica-Bold').fontSize(15).fillColor('#000000').text(cleanMarkdownInline(line.replace(/^# /, '').replace(/\*\*/g, '')), 50, doc.y, { width: pageWidth });
+                    doc.moveDown(0.3);
+                } else if (line.startsWith('## ')) {
+                    ensureSpace(24);
+                    doc.font('Helvetica-Bold').fontSize(13).fillColor('#000000').text(cleanMarkdownInline(line.replace(/^## /, '').replace(/\*\*/g, '')), 50, doc.y, { width: pageWidth });
+                    doc.moveDown(0.25);
+                } else if (line.startsWith('### ') || line.startsWith('#### ')) {
+                    ensureSpace(20);
+                    doc.font('Helvetica-Bold').fontSize(11.5).fillColor('#000000').text(cleanMarkdownInline(line.replace(/^#{3,4}\s+/, '').replace(/\*\*/g, '')), 50, doc.y, { width: pageWidth });
+                    doc.moveDown(0.2);
+                } else if (/^>\s?/.test(line)) {
+                    ensureSpace(20);
+                    renderRichLine(line.replace(/^>\s?/, ''), { fontSize: 10, color: '#000000', indent: 14, lineGap: 3 });
+                    doc.moveDown(0.2);
+                } else if (/^[-*•]\s+/.test(line)) {
+                    ensureSpace(18);
+                    renderRichLine('•  ' + line.replace(/^[-*•]\s+/, ''), { fontSize: 10.5, indent: 14, lineGap: 2.5, align: 'left' });
+                    doc.moveDown(0.15);
+                } else if (/^[0-9]+\.\s+/.test(line)) {
+                    ensureSpace(18);
+                    renderRichLine(line, { fontSize: 10.5, indent: 14, lineGap: 2.5, align: 'left' });
+                    doc.moveDown(0.15);
+                } else {
+                    ensureSpace(18);
+                    renderRichLine(line, { fontSize: 10.5, lineGap: 3.5, align: 'left' });
+                    doc.moveDown(0.25);
+                }
+                i++;
+            }
+            }
+
+            // Footer rapi dengan garis tipis di setiap halaman (lineBreak: false agar tidak memicu halaman kosong)
+            const range = doc.bufferedPageRange();
+            for (let pIdx = range.start; pIdx < range.start + range.count; pIdx++) {
+                doc.switchToPage(pIdx);
+                const prevBottomMargin = doc.page.margins.bottom;
+                doc.page.margins.bottom = 0;
+                const footerY = doc.page.height - 42;
+                doc.moveTo(50, footerY - 6).lineTo(50 + pageWidth, footerY - 6).lineWidth(0.5).strokeColor('#E2E8F0').stroke();
+                doc.font('Helvetica').fontSize(8).fillColor('#94A3B8').text(
+                    `Nayaxa AI  |  Halaman ${pIdx + 1} dari ${range.count}`,
+                    50,
+                    footerY,
+                    { width: pageWidth, align: 'center', lineBreak: false }
+                );
+                doc.page.margins.bottom = prevBottomMargin;
             }
 
             doc.end();
@@ -284,6 +589,7 @@ const exportService = {
         if (!content || !content.trim()) {
             content = "Dokumen ini kosong karena tidak ada teks yang dikirimkan.";
         }
+        content = replaceChartsWithMarkdownTables(content);
 
         const { font = "Arial", fontSize = 12, lineSpacing = 1.0, paperSize = "A4", includeTOC = false } = options;
         
@@ -326,7 +632,7 @@ const exportService = {
                     bold: (index % 2 !== 0) || isHeader,
                     size: customSize,
                     font: font,
-                    color: isHeader ? "FFFFFF" : "334155"
+                    color: "000000"
                 });
             });
         };
@@ -335,6 +641,9 @@ const exportService = {
             const line = lines[i].trim();
             if (!line) {
                 children.push(new Paragraph({ text: "", spacing: { line: docxLineSpacing } }));
+                continue;
+            }
+            if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
                 continue;
             }
             
@@ -385,14 +694,11 @@ const exportService = {
                                     alignment: isHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
                                     spacing: { before: 40, after: 40 }
                                 })],
-                                shading: isHeader ? { fill: "4F46E5", type: ShadingType.CLEAR } : undefined,
-                                verticalAlign: VerticalAlign.CENTER,
-                                margins: { top: 120, bottom: 120, left: 120, right: 120 },
                                 borders: {
-                                    top: { style: BorderStyle.SINGLE, size: 1, color: "CBD5E1" },
-                                    bottom: { style: BorderStyle.SINGLE, size: 1, color: "CBD5E1" },
-                                    left: { style: BorderStyle.SINGLE, size: 1, color: "CBD5E1" },
-                                    right: { style: BorderStyle.SINGLE, size: 1, color: "CBD5E1" },
+                                    top: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                                    bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                                    left: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                                    right: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
                                 }
                             })),
                             tableHeader: isHeader
@@ -406,12 +712,12 @@ const exportService = {
                     width: { size: 9026, type: WidthType.DXA },
                     alignment: AlignmentType.CENTER,
                     borders: {
-                        top: { style: BorderStyle.SINGLE, size: 2, color: "4F46E5" },
-                        bottom: { style: BorderStyle.SINGLE, size: 2, color: "4F46E5" },
-                        left: { style: BorderStyle.SINGLE, size: 1, color: "E2E8F0" },
-                        right: { style: BorderStyle.SINGLE, size: 1, color: "E2E8F0" },
-                        insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: "E2E8F0" },
-                        insideVertical: { style: BorderStyle.SINGLE, size: 1, color: "E2E8F0" },
+                        top: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                        bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                        left: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                        right: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                        insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
+                        insideVertical: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
                     },
                     spacing: { before: 300, after: 300 }
                 }));
@@ -450,28 +756,28 @@ const exportService = {
             styles: {
                 default: {
                     document: {
-                        run: { font: font, size: docxFontSize, color: "334155" },
+                        run: { font: font, size: docxFontSize, color: "000000" },
                         paragraph: { 
                             alignment: AlignmentType.JUSTIFIED,
                             spacing: { line: docxLineSpacing, before: 120, after: 120 }
                         },
                     },
                     heading1: {
-                        run: { font: font, size: docxFontSize + 8, bold: true, color: "1E293B" },
+                        run: { font: font, size: docxFontSize + 8, bold: true, color: "000000" },
                         paragraph: { 
                             alignment: AlignmentType.LEFT, 
                             spacing: { before: 400, after: 200 }
                         },
                     },
                     heading2: {
-                        run: { font: font, size: docxFontSize + 4, bold: true, color: "4F46E5" },
+                        run: { font: font, size: docxFontSize + 4, bold: true, color: "000000" },
                         paragraph: { 
                             alignment: AlignmentType.LEFT,
                             spacing: { before: 300, after: 150 } 
                         },
                     },
                     heading3: {
-                        run: { font: font, size: docxFontSize + 2, bold: true, color: "334155" },
+                        run: { font: font, size: docxFontSize + 2, bold: true, color: "000000" },
                         paragraph: { 
                             alignment: AlignmentType.LEFT,
                             spacing: { before: 200, after: 100 } 
