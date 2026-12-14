@@ -224,7 +224,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
         const getSqlTools = () => {
             if (!DEEPSEEK_TOOLS) return null;
             return DEEPSEEK_TOOLS.filter(t => 
-                ['execute_sql_query', 'get_pegawai_statistics', 'get_pegawai_ranking', 'search_pegawai', 'get_anomalies'].includes(t.function.name)
+                ['execute_sql_query', 'get_pegawai_statistics', 'get_pegawai_ranking', 'search_pegawai', 'get_anomalies', 'query_excel_data'].includes(t.function.name)
             );
         };
 
@@ -238,7 +238,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
         const getDocTools = () => {
             if (!DEEPSEEK_TOOLS) return null;
             return DEEPSEEK_TOOLS.filter(t => 
-                ['generate_document', 'pembangkit_paparan_pptx', 'fill_excel_template', 'scan_document_tables', 'update_document_tables'].includes(t.function.name)
+                ['generate_document', 'pembangkit_paparan_pptx', 'fill_excel_template', 'scan_excel_cells', 'update_excel_cells', 'query_excel_data', 'scan_document_tables', 'update_document_tables'].includes(t.function.name)
             );
         };
 
