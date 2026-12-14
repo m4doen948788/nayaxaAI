@@ -1517,10 +1517,14 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                 parts.unshift({ text: userText });
 
 
-                const chat = model.startChat({ history: history, generationConfig: { maxOutputTokens: 8192 } });
-                
-                // Use streaming version to show typing effect character-by-character
-                let resultStream = await chat.sendMessageStream(parts, signal ? { signal } : undefined);
+                const conversationContents = [...history, { role: 'user', parts }];
+                const generationConfig = { maxOutputTokens: 8192 };
+
+                // Use generateContentStream with explicit role:'user'/'model' (avoids SDK role:'function' 400 error on gemini-2.5-flash)
+                let resultStream = await model.generateContentStream(
+                    { contents: conversationContents, generationConfig },
+                    signal ? { signal } : undefined
+                );
                 let responseText = "";
                 try {
                     for await (const chunk of resultStream.stream) {
@@ -1581,23 +1585,27 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         }
                         callResponses.push({ functionResponse: { name: call.name, response: res } });
                     }
-                    if (chat._history && Array.isArray(chat._history)) {
-                        chat._history.forEach(turn => {
-                            if (turn.parts && Array.isArray(turn.parts)) {
-                                turn.parts.forEach(part => {
-                                    if (part.functionCall) {
-                                        delete part.functionCall.thoughtSignature;
-                                        delete part.functionCall.thought_signature;
-                                        part.thoughtSignature = "skip_thought_signature_validator";
-                                        part.thought_signature = "skip_thought_signature_validator";
-                                    }
-                                });
-                            }
-                        });
+                    const modelParts = (response.candidates?.[0]?.content?.parts || []).map(p => {
+                        if (p.functionCall) {
+                            const cloned = { ...p };
+                            delete cloned.thoughtSignature;
+                            delete cloned.thought_signature;
+                            cloned.thoughtSignature = "skip_thought_signature_validator";
+                            cloned.thought_signature = "skip_thought_signature_validator";
+                            return cloned;
+                        }
+                        return p;
+                    });
+                    if (modelParts.length > 0) {
+                        conversationContents.push({ role: 'model', parts: modelParts });
                     }
+                    conversationContents.push({ role: 'user', parts: callResponses });
                     try {
                         let loopTurnText = '';
-                        resultStream = await chat.sendMessageStream(callResponses, signal ? { signal } : undefined);
+                        resultStream = await model.generateContentStream(
+                            { contents: conversationContents, generationConfig },
+                            signal ? { signal } : undefined
+                        );
                         for await (const chunk of resultStream.stream) {
                             try {
                                 const text = extractVisibleText(chunk);
@@ -1625,8 +1633,9 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         const wrapUpPrompt = hitMaxLoops
                             ? 'Batas langkah pemanggilan tool telah tercapai. JANGAN memanggil tool lagi; langsung simpulkan hasil yang sudah diperoleh atau jelaskan secara jujur bagian mana yang masih perlu ditindaklanjuti.'
                             : 'Anda belum memberikan jawaban teks kepada pengguna. Langsung tuliskan jawaban atau hasil tindakan yang diminta pengguna berdasarkan hasil tool yang sudah diperoleh.';
-                        const wrapUpStream = await chat.sendMessageStream(
-                            wrapUpPrompt,
+                        conversationContents.push({ role: 'user', parts: [{ text: wrapUpPrompt }] });
+                        const wrapUpStream = await model.generateContentStream(
+                            { contents: conversationContents, generationConfig },
                             signal ? { signal } : undefined
                         );
                         let wrapUpText = '';
