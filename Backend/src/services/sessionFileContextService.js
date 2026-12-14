@@ -8,6 +8,9 @@
  *    tanpa perlu upload ulang.
  */
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const dbNayaxa = require('../config/dbNayaxa');
 
 const FULL_TEXT_THRESHOLD = 60000;
@@ -17,7 +20,41 @@ const _sessionMemCache = new Map();
 const _sessionExcelCache = new Map();
 const EXCEL_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_EXCEL_SESSIONS = 40;
+const EXCEL_DISK_CACHE_DIR = path.join(os.tmpdir(), 'nayaxa_excel_session_cache');
 let _tableEnsured = false;
+
+const getExcelDiskCachePath = (sessionId) => {
+    const safeId = String(sessionId || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    return path.join(EXCEL_DISK_CACHE_DIR, `${safeId}.json`);
+};
+
+const saveExcelSessionToDisk = (sessionId, entry) => {
+    try {
+        if (!fs.existsSync(EXCEL_DISK_CACHE_DIR)) {
+            fs.mkdirSync(EXCEL_DISK_CACHE_DIR, { recursive: true });
+        }
+        fs.writeFileSync(getExcelDiskCachePath(sessionId), JSON.stringify(entry), 'utf8');
+    } catch (err) {
+        console.warn('[SessionExcel] Gagal menyimpan cache Excel ke tmpdir:', err.message);
+    }
+};
+
+const loadExcelSessionFromDisk = (sessionId) => {
+    try {
+        const filePath = getExcelDiskCachePath(sessionId);
+        if (!fs.existsSync(filePath)) return null;
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.files)) return null;
+        if (Date.now() - (parsed.updatedAt || 0) > EXCEL_SESSION_TTL_MS) {
+            try { fs.unlinkSync(filePath); } catch {}
+            return null;
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+};
 
 const isExcelAttachment = (file) => {
     if (!file) return false;
@@ -71,8 +108,10 @@ const registerSessionExcelFiles = (sessionId, files = []) => {
     }
 
     // Refresh insertion order for LRU
+    const cacheEntry = { files: merged, updatedAt: Date.now() };
     _sessionExcelCache.delete(key);
-    _sessionExcelCache.set(key, { files: merged, updatedAt: Date.now() });
+    _sessionExcelCache.set(key, cacheEntry);
+    saveExcelSessionToDisk(key, cacheEntry);
 };
 
 const getSessionExcelFiles = (sessionId, currentAttachments = []) => {
@@ -87,7 +126,13 @@ const getSessionExcelFiles = (sessionId, currentAttachments = []) => {
 
     pruneExcelSessionCache();
     const key = String(sessionId);
-    const entry = _sessionExcelCache.get(key);
+    let entry = _sessionExcelCache.get(key);
+    if (!entry) {
+        entry = loadExcelSessionFromDisk(key);
+        if (entry) {
+            _sessionExcelCache.set(key, entry);
+        }
+    }
     if (!entry) return currentExcel;
     if (Date.now() - entry.updatedAt > EXCEL_SESSION_TTL_MS) {
         _sessionExcelCache.delete(key);

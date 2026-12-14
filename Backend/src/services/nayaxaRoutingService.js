@@ -231,7 +231,7 @@ Tugas Anda: Buat atau perbarui dokumen Word/PPTX/Excel sesuai permintaan penggun
         const getLegalTools = () => {
             if (!DEEPSEEK_TOOLS) return null;
             return DEEPSEEK_TOOLS.filter(t => 
-                ['search_internet', 'search_files_and_knowledge', 'analyze_dashboard_document'].includes(t.function.name)
+                ['search_internet', 'search_files_and_knowledge', 'analyze_dashboard_document', 'query_excel_data'].includes(t.function.name)
             );
         };
 
