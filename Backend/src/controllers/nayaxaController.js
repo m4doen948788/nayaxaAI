@@ -396,9 +396,11 @@ const nayaxaController = {
             res.json(resultData);
         } catch (error) {
             console.error('Chat Error:', error);
-            let userMessage = error.message;
+            let userMessage = error.message || 'Nayaxa sedang sibuk, coba beberapa saat lagi.';
             if (error.status === 400 || error.message?.includes('400')) {
                 userMessage = "Maaf, permintaan Anda terlalu besar untuk diproses (mungkin karena file pendukung yang terlalu panjang). Silakan ringkas pertanyaan Anda atau gunakan file yang lebih kecil.";
+            } else if (/gemini|deepseek|googlegenerativeai|openai|503|502|504|429|quota|rate limit|high demand|service unavailable|empty visible response|timeout/i.test(userMessage)) {
+                userMessage = 'Nayaxa sedang sibuk, coba beberapa saat lagi.';
             }
             res.status(500).json({ success: false, message: userMessage });
         } finally {
@@ -695,7 +697,11 @@ const nayaxaController = {
                     ['SSE Final Failure', 'FAILED', `Error: ${error.message} | Stack: ${error.stack?.substring(0, 500)}`]
                 );
             } catch (dbErr) {}
-            sendEvent('error', { message: error.message || 'Terjadi kesalahan pada Nayaxa.' });
+            const rawErr = error.message || '';
+            const safeErrorMsg = /gemini|deepseek|googlegenerativeai|openai|503|502|504|429|quota|rate limit|high demand|service unavailable|empty visible response|timeout/i.test(rawErr)
+                ? 'Nayaxa sedang sibuk, coba beberapa saat lagi.'
+                : (rawErr || 'Nayaxa sedang sibuk, coba beberapa saat lagi.');
+            sendEvent('error', { message: safeErrorMsg });
             res.end();
         } finally {
             if (typeof heartbeatInterval !== 'undefined') clearInterval(heartbeatInterval);

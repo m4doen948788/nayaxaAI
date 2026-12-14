@@ -14,7 +14,95 @@ const FULL_TEXT_THRESHOLD = 60000;
 const SESSION_TOTAL_CHAR_BUDGET = 90000;
 
 const _sessionMemCache = new Map();
+const _sessionExcelCache = new Map();
+const EXCEL_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_EXCEL_SESSIONS = 40;
 let _tableEnsured = false;
+
+const isExcelAttachment = (file) => {
+    if (!file) return false;
+    const mime = (file.mimeType || '').toLowerCase();
+    const name = (file.name || '').toLowerCase();
+    return mime.includes('spreadsheetml') ||
+        mime.includes('excel') ||
+        mime.includes('officedocument.spreadsheetml.sheet') ||
+        mime.includes('csv') ||
+        name.endsWith('.xlsx') ||
+        name.endsWith('.xls') ||
+        name.endsWith('.csv');
+};
+
+const pruneExcelSessionCache = () => {
+    const now = Date.now();
+    for (const [sid, entry] of _sessionExcelCache.entries()) {
+        if (now - entry.updatedAt > EXCEL_SESSION_TTL_MS) {
+            _sessionExcelCache.delete(sid);
+        }
+    }
+    while (_sessionExcelCache.size > MAX_EXCEL_SESSIONS) {
+        const oldestKey = _sessionExcelCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        _sessionExcelCache.delete(oldestKey);
+    }
+};
+
+const registerSessionExcelFiles = (sessionId, files = []) => {
+    if (!sessionId || !Array.isArray(files) || files.length === 0) return;
+    const excelItems = files.filter(f => isExcelAttachment(f) && f.base64);
+    if (excelItems.length === 0) return;
+
+    pruneExcelSessionCache();
+    const key = String(sessionId);
+    const existing = _sessionExcelCache.get(key)?.files || [];
+    const merged = [...existing];
+
+    for (const item of excelItems) {
+        const entry = {
+            name: item.name || 'excel.xlsx',
+            mimeType: item.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            base64: item.base64
+        };
+        const idx = merged.findIndex(m => (m.name || '').toLowerCase() === entry.name.toLowerCase());
+        if (idx >= 0) {
+            merged[idx] = entry;
+        } else {
+            merged.push(entry);
+        }
+    }
+
+    // Refresh insertion order for LRU
+    _sessionExcelCache.delete(key);
+    _sessionExcelCache.set(key, { files: merged, updatedAt: Date.now() });
+};
+
+const getSessionExcelFiles = (sessionId, currentAttachments = []) => {
+    const currentExcel = Array.isArray(currentAttachments)
+        ? currentAttachments.filter(f => isExcelAttachment(f) && f.base64)
+        : [];
+    if (!sessionId) return currentExcel;
+
+    if (currentExcel.length > 0) {
+        registerSessionExcelFiles(sessionId, currentExcel);
+    }
+
+    pruneExcelSessionCache();
+    const key = String(sessionId);
+    const entry = _sessionExcelCache.get(key);
+    if (!entry) return currentExcel;
+    if (Date.now() - entry.updatedAt > EXCEL_SESSION_TTL_MS) {
+        _sessionExcelCache.delete(key);
+        return currentExcel;
+    }
+    entry.updatedAt = Date.now();
+    return entry.files;
+};
+
+const formatActiveExcelHint = (excelFiles = []) => {
+    if (!Array.isArray(excelFiles) || excelFiles.length === 0) return '';
+    const listStr = excelFiles.map((f, i) => `  ${i + 1}. "${f.name}"`).join('\n');
+    return `FILE EXCEL AKTIF DI SESI INI (TERSEDIA LANGSUNG UNTUK TOOL EXCEL):\n${listStr}\n` +
+        `Gunakan tool 'query_excel_data' (untuk membaca/memfilter/menjumlahkan data ribuan baris), 'scan_excel_cells' (dengan target_filename & start_row untuk memindai koordinat form), dan 'update_excel_cells' (untuk mengisi template). JANGAN mencari file ini ke perpustakaan/dashboard.`;
+};
 
 const ensureSessionFilesTable = async () => {
     if (_tableEnsured) return;
@@ -203,6 +291,9 @@ module.exports = {
     registerSessionFile,
     buildSmartFileContext,
     getSessionFollowUpContext,
+    registerSessionExcelFiles,
+    getSessionExcelFiles,
+    formatActiveExcelHint,
     detectRkaOrPlanningContent,
     detectComplexTablePdf,
     getRkaAuditPromptBlock

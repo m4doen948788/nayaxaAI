@@ -12,6 +12,7 @@ const codeAgent = require('./codeAgentService');
 const nayaxaPromptService = require('./nayaxaPromptService');
 const pdf = require('pdf-parse');
 const docxTableUpdater = require('./docxTableUpdater');
+const excelCellUpdater = require('./excelCellUpdater');
 const sessionFileContextService = require('./sessionFileContextService');
 
 const summaryCache = new Map();
@@ -365,6 +366,56 @@ const nayaxaTools = [{
                 required: ["updates_json", "filename"]
             }
         },
+        {
+            name: "scan_excel_cells",
+            description: "Memindai struktur sheet, merged cells, formula, dan koordinat sel (A1, B5, dst.) di dalam file Excel/template XLSX yang diunggah user (mendukung paginasi start_row untuk form panjang > 120 baris). WAJIB dipanggil PERTAMA KALI sebelum update_excel_cells.",
+            parameters: {
+                type: "object",
+                properties: {
+                    sheet_name: { type: "string", description: "Opsional: nama atau nomor urut sheet tertentu (mulai dari 1). Kosongkan untuk memindai semua sheet." },
+                    start_row: { type: "number", description: "Opsional: nomor baris awal pemindaian (default: 1). Gunakan next_start_row dari hasil scan sebelumnya jika has_more = true." },
+                    max_rows: { type: "number", description: "Opsional: jumlah baris maksimal per scan (default: 200, maks: 250)." },
+                    target_filename: { type: "string", description: "Opsional: nama file Excel sumber jika user mengunggah lebih dari 1 file Excel." },
+                    doc_index: { type: "number", description: "Opsional: urutan file Excel sumber (mulai dari 1) jika lebih dari 1 file." }
+                }
+            }
+        },
+        {
+            name: "query_excel_data",
+            description: "Melakukan kueri cepat, pencarian, filter kolom, dan agregasi akurat (SUM/AVG/MIN/MAX/COUNT/GROUP BY) langsung pada file Excel (.xlsx/.xls/.csv) besar ribuan baris yang diunggah pada sesi ini. WAJIB digunakan untuk membaca data sumber Excel (seperti RAPBD/RKA) sebelum mengisi form agar angka 100% presisi.",
+            parameters: {
+                type: "object",
+                properties: {
+                    sheet_name: { type: "string", description: "Opsional: nama atau nomor urut sheet (mulai dari 1). Default: sheet pertama." },
+                    search: { type: "string", description: "Opsional: kata kunci bebas yang dicari di seluruh kolom (case-insensitive)." },
+                    searches: { type: "string", description: "Opsional: JSON array atau daftar kata kunci dipisah koma untuk mencari banyak pos sekaligus dalam 1 panggilan (logika OR), misal '[\"Listrik\",\"Air\",\"Internet\",\"Gaji\"]'." },
+                    filters: { type: "string", description: "Opsional: JSON object atau array filter kolom, misal '{\"NAMA PROGRAM\":\"UPAYA KESEHATAN\"}' atau '[{\"column\":\"PAGU\",\"op\":\"gt\",\"value\":1000000000}]'." },
+                    group_by: { type: "string", description: "Opsional: nama kolom (atau JSON array kolom) untuk pengelompokan, misal 'NAMA PROGRAM' atau '[\"KODE REKENING\",\"NAMA REKENING\"]'." },
+                    sum_column: { type: "string", description: "Opsional: nama kolom angka yang ingin dijumlahkan/diagregasi (misal 'PAGU')." },
+                    columns: { type: "string", description: "Opsional: daftar kolom yang ingin ditampilkan (dipisah koma) saat tidak memakai group_by." },
+                    limit: { type: "number", description: "Opsional: batas baris atau grup yang dikembalikan (default: 50, maks: 300)." },
+                    target_filename: { type: "string", description: "Opsional: nama file Excel sumber jika user mengunggah lebih dari 1 file Excel." },
+                    doc_index: { type: "number", description: "Opsional: urutan file Excel sumber (mulai dari 1) jika lebih dari 1 file." }
+                }
+            }
+        },
+        {
+            name: "update_excel_cells",
+            description: "Mengisi atau memperbarui sel/baris langsung di dalam template Excel asli (.xlsx) berdasarkan koordinat sel persis (misal Sheet1!C5) atau row_updates, sambil menjaga 100% styling, border, warna, merged cells, lebar kolom, dan formula bawaan. WAJIB dipanggil setelah scan_excel_cells.",
+            parameters: {
+                type: "object",
+                properties: {
+                    updates_json: {
+                        type: "string",
+                        description: "JSON Array atau Object. Format koordinat (disarankan): [{\"sheet\": \"Sheet1\", \"cell\": \"C5\", \"value\": \"Isi baru\"}]. Atau object: {\"cell_updates\": [{\"sheet\": \"Sheet1\", \"cell\": \"C5\", \"value\": 123}], \"row_updates\": [{\"sheet\": \"Sheet1\", \"append_row\": [\"1\", \"Uraian\", 500]}]}."
+                    },
+                    filename: { type: "string", description: "Nama file output Excel (misal: 'Form_Excel_Terisi.xlsx')" },
+                    target_filename: { type: "string", description: "Opsional: nama file Excel sumber jika user mengunggah lebih dari 1 file Excel." },
+                    doc_index: { type: "number", description: "Opsional: urutan file Excel sumber (mulai dari 1) jika lebih dari 1 file." }
+                },
+                required: ["updates_json", "filename"]
+            }
+        },
         // --- CODING AGENT TOOLS ---
         {
             name: "list_project_files",
@@ -673,6 +724,61 @@ const toolFunctions = {
             return { success: false, error: err.message };
         }
     },
+    scan_excel_cells: async ({ sheet_name, start_row, max_rows, target_filename, doc_index } = {}, { excelBase64, excelFiles = [] }) => {
+        try {
+            const { selected, base64 } = excelCellUpdater.resolveExcelFile(excelFiles, excelBase64, { target_filename, doc_index });
+            if (!base64) return { success: false, error: 'Tidak ada file Excel (.xlsx) yang ditemukan dalam konteks percakapan.' };
+            const result = await excelCellUpdater.scanExcelCells(base64, { sheet_name, start_row, max_rows });
+            if (excelFiles.length > 1) {
+                result.attached_excel_files = excelFiles.map((f, i) => ({ doc_index: i + 1, name: f.name || `excel_${i + 1}.xlsx` }));
+                result.scanned_file = selected?.name || 'excel_1.xlsx';
+            }
+            return result;
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    },
+    query_excel_data: async ({ sheet_name, search, searches, filters, group_by, sum_column, columns, limit, target_filename, doc_index } = {}, { excelBase64, excelFiles = [] }) => {
+        try {
+            const { selected, base64 } = excelCellUpdater.resolveExcelFile(excelFiles, excelBase64, { target_filename, doc_index });
+            if (!base64) return { success: false, error: 'Tidak ada file Excel (.xlsx/.csv) yang ditemukan dalam konteks percakapan.' };
+            const result = await excelCellUpdater.queryExcelData(base64, { sheet_name, search, searches, filters, group_by, sum_column, columns, limit });
+            if (excelFiles.length > 1) {
+                result.attached_excel_files = excelFiles.map((f, i) => ({ doc_index: i + 1, name: f.name || `excel_${i + 1}.xlsx` }));
+                result.queried_file = selected?.name || 'excel_1.xlsx';
+            }
+            return result;
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    },
+    update_excel_cells: async ({ updates_json, filename, target_filename, doc_index }, { excelBase64, excelFiles = [], baseUrl }) => {
+        try {
+            let selected = null;
+            if (excelFiles.length > 0) {
+                if (target_filename) {
+                    const q = target_filename.toLowerCase();
+                    selected = excelFiles.find(f => (f.name || '').toLowerCase().includes(q));
+                } else if (doc_index && excelFiles[doc_index - 1]) {
+                    selected = excelFiles[doc_index - 1];
+                } else {
+                    selected = excelFiles[0];
+                }
+            }
+            const base64 = (selected && selected.base64) || excelBase64;
+            if (!base64) return { success: false, error: 'Tidak ada file Excel (.xlsx) yang ditemukan dalam konteks percakapan.' };
+            const result = await excelCellUpdater.updateExcelCells(base64, updates_json, filename);
+            if (result.success) {
+                const fullUrl = result.download_path.startsWith('http') ? result.download_path : `${baseUrl}${result.download_path}`;
+                result.download_url = fullUrl;
+                result.download_path = undefined;
+                result.message = `${result.message} JANGAN tuliskan link download di jawaban Anda, karena sistem sudah menampilkannya secara otomatis melalui tombol.`;
+            }
+            return result;
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    },
     // --- CODING AGENT TOOL IMPLEMENTATIONS ---
     list_project_files: async ({ dir_path }) => {
         const codeAgent = require('./codeAgentService');
@@ -724,6 +830,8 @@ const TOOL_STEP_LABELS = {
     generate_chart:            { icon: '📈', label: 'Membuat grafik visualisasi...' },
     search_files_and_knowledge:{ icon: '🔍', label: 'Mencari di basis pengetahuan...' },
     fill_excel_template:       { icon: '📋', label: 'Mengisi template Excel...' },
+    scan_excel_cells:          { icon: '🔬', label: 'Memindai struktur sheet & sel Excel...' },
+    update_excel_cells:        { icon: '📊', label: 'Mengisi sel template Excel...' },
     ingest_to_knowledge:       { icon: '🧠', label: 'Menyimpan ke basis pengetahuan...' },
     list_project_files:        { icon: '📁', label: 'Menjelajahi struktur proyek...' },
     read_code_file:            { icon: '📄', label: 'Membaca isi file kode...' },
@@ -1109,11 +1217,13 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
             - **ON-DEMAND LEARNING**: Jika user meminta Anda untuk "Membaca", "Menganalisis", "Mempelajari", atau "Meringkas" dokumen yang ditemukan di Dashboard (bukan file yang baru saja diunggah di chat), gunakan tool 'analyze_dashboard_document' dengan ID file yang sesuai. Hasil analisis akan secara otomatis disimpan ke memori jangka panjang Anda (Nayaxa Intelligence) agar hemat token di masa depan.
             - Format Link: [Unduh (Nama File)](URL_DARI_TOOL). Letakkan link ini secara menonjol di bagian ATAS jawaban Anda dengan format tombol Markdown yang jelas.
             
-            PENGISIAN EXCEL: Jika user mengunggah file Excel (Template) dan meminta Anda untuk "mengisi", "lengkapi", atau "masukkan data" ke dalamnya, gunakan tool 'fill_excel_template'. 
-            TEKNIK PENGISIAN: 
-            - Gunakan key "uraian" atau "label" untuk mencocokkan baris yang ingin diisi. 
-            - Gunakan key lain yang sesuai dengan Nama Header Kolom (misal: "hasil verifikasi", "rekomendasi", "keterangan") untuk mengisi nilainya.
-            - Contoh: [{"uraian": "Lokasi", "rekomendasi": "Masukkan alamat lengkap"}] akan mencari baris yang mengandung kata 'Lokasi' dan mengisi kolom 'REKOMENDASI' di baris tersebut.
+            PENGISIAN FORM / TEMPLATE EXCEL (.xlsx) & DATA EXCEL BESAR:
+            - Jika ada file Excel sumber data besar (misal RAPBD/RKA ribuan baris) di sesi ini, WAJIB gunakan 'query_excel_data' (disarankan 1× panggil dengan group_by seperti '["KODE REKENING","NAMA REKENING"]', sum_column='PAGU', limit=300 atau parameter 'searches' untuk banyak kata kunci sekaligus)—JANGAN memanggil berulang per kata kunci dan JANGAN mencari file ke perpustakaan/dashboard ('search_files_and_knowledge').
+            - Untuk menghemat langkah, panggil beberapa tool independen secara PARALEL dalam 1 putaran (misal 'scan_excel_cells' untuk sheet target dan 'query_excel_data' bersamaan).
+            - Untuk mengisi template/form Excel (.xlsx), ikuti 2 langkah wajib ini:
+            1. Panggil tool 'scan_excel_cells' terlebih dahulu (gunakan 'target_filename' jika ada >1 file Excel, dan 'start_row' hanya jika has_more=true) untuk memindai sheet, merged cells, formula, dan koordinat sel (misal Sheet1!C5, D12, dll).
+            2. Setelah menerima hasil scan dan data akurat dari 'query_excel_data', langsung panggil tool 'update_excel_cells' dengan JSON updates_json yang memetakan nilai ke koordinat { sheet, cell, value } (atau row_updates). Jangan menimpa sel [FORMULA: ...]. Kosongkan sel yang datanya tidak ditemukan di file sumber.
+            *(Tool 'fill_excel_template' hanya digunakan untuk tabel daftar sederhana 1 sheet tanpa form key-value/merged cells.)*
             
             UPDATE / ISI TEMPLATE DOCX: Jika user mengunggah satu atau lebih file DOCX (template/form/tabel) dan meminta Anda untuk "mengisi", "melengkapi", "memperbarui tabel", atau "membuat tugas ke dalam template Word", ikuti 2 langkah wajib ini (JANGAN menulis teks jawaban panjang sebelum pemanggilan tool selesai):
             1. Panggil tool 'scan_document_tables' terlebih dahulu untuk setiap file DOCX target (gunakan parameter 'target_filename' atau 'doc_index' jika ada lebih dari 1 file DOCX) guna mengetahui tabel, row_index, dan col_index yang tersedia.
@@ -1187,6 +1297,14 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         try {
                             const cleanB64 = base64.includes('base64,') ? base64.split('base64,')[1] : base64;
                             const buffer = Buffer.from(cleanB64, 'base64');
+
+                            if (isExcel || isCSV || extension === 'xlsx' || extension === 'xls' || extension === 'csv') {
+                                if (onStepCallback) onStepCallback({ icon: '📊', label: `Membaca struktur Excel: ${fileName}...` });
+                                const fastExcelBlock = excelCellUpdater.buildFastExcelContext(buffer, fileName);
+                                localFileContext = (localFileContext ? localFileContext + '\n\n' : '') + fastExcelBlock;
+                                continue;
+                            }
+
                             const fileHash = crypto.createHash('sha256').update(buffer).digest('hex');
 
                             console.log(`[Gemini] Processing document "${fileName}" (Hash: ${fileHash}). Checking cache...`);
@@ -1306,6 +1424,9 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                     }
                 }
 
+                // Simpan & muat file Excel biner per sesi agar pertanyaan lanjutan tetap bisa scan/query/update tanpa upload ulang
+                const activeExcelFiles = sessionFileContextService.getSessionExcelFiles(session_id, attachmentList);
+
                 // Follow-up tanpa upload ulang: muat konteks file yang pernah diunggah pada sesi ini
                 if (attachmentList.length === 0 && session_id && !localFileContext) {
                     localFileContext = await sessionFileContextService.getSessionFollowUpContext({
@@ -1315,6 +1436,11 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                         retrieveHybridContext,
                         onStepCallback
                     });
+                }
+
+                if (activeExcelFiles.length > 0 && !localFileContext.includes('FILE EXCEL AKTIF DI SESI INI')) {
+                    const excelHint = sessionFileContextService.formatActiveExcelHint(activeExcelFiles);
+                    localFileContext = localFileContext ? `${excelHint}\n\n${localFileContext}` : excelHint;
                 }
 
                 // Lapis 2 Content Fingerprinting: pastikan fallback Gemini Paid juga memakai Protokol Audit 6 Dimensi saat DeepSeek down
@@ -1415,12 +1541,14 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                 const generatedChartMarkers = [];
                 const generatedDocLinks = [];
                 let loop = 0;
+                const MAX_TOOL_LOOPS = 12;
 
-                while (response.functionCalls()?.length > 0 && loop < 5) {
+                while (response.functionCalls()?.length > 0 && loop < MAX_TOOL_LOOPS) {
                     loop++;
                     const callResponses = [];
                     for (const call of response.functionCalls()) {
-                        const excelFile = attachmentList.find(f => f.mimeType?.includes('excel') || f.mimeType?.includes('spreadsheetml'));
+                        const excelFiles = activeExcelFiles;
+                        const excelFile = excelFiles[0];
                         const excelBase64 = excelFile ? excelFile.base64 : null;
                         const docxFiles = attachmentList.filter(f => f.mimeType?.includes('wordprocessingml') || f.mimeType?.includes('msword') || f.name?.toLowerCase().endsWith('.docx') || f.name?.toLowerCase().endsWith('.doc'));
                         const docxFile = docxFiles[0];
@@ -1440,7 +1568,7 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                             }
                         }
 
-                        let res = await toolFunctions[call.name]({ ...call.args, instansi_id, month, year }, { baseUrl, excelBase64, docxBase64, docxFiles, app_id: 1, session_id, onStepCallback });
+                        let res = await toolFunctions[call.name]({ ...call.args, instansi_id, month, year }, { baseUrl, excelBase64, excelFiles, docxBase64, docxFiles, app_id: 1, session_id, onStepCallback });
                         
                         if (res.success && res.download_url) {
                             const actualFileName = res.download_url.split('/').pop();
@@ -1488,6 +1616,36 @@ ${nayaxaPromptService.getNayaxaProtokolPrompt()}
                 }
 
                 let finalResponseText = extractVisibleText(response) || responseText || '';
+
+                // Graceful wrap-up jika teks akhir masih kosong setelah loop selesai
+                if (!finalResponseText.trim() && generatedDocLinks.length === 0 && generatedChartMarkers.length === 0) {
+                    const hitMaxLoops = loop >= MAX_TOOL_LOOPS;
+                    try {
+                        console.warn('[Gemini] No visible text on loop exit.', { loop, MAX_TOOL_LOOPS, hitMaxLoops });
+                        const wrapUpPrompt = hitMaxLoops
+                            ? 'Batas langkah pemanggilan tool telah tercapai. JANGAN memanggil tool lagi; langsung simpulkan hasil yang sudah diperoleh atau jelaskan secara jujur bagian mana yang masih perlu ditindaklanjuti.'
+                            : 'Anda belum memberikan jawaban teks kepada pengguna. Langsung tuliskan jawaban atau hasil tindakan yang diminta pengguna berdasarkan hasil tool yang sudah diperoleh.';
+                        const wrapUpStream = await chat.sendMessageStream(
+                            wrapUpPrompt,
+                            signal ? { signal } : undefined
+                        );
+                        let wrapUpText = '';
+                        for await (const chunk of wrapUpStream.stream) {
+                            try {
+                                const text = extractVisibleText(chunk);
+                                if (text) {
+                                    wrapUpText += text;
+                                    if (onStepCallback) onStepCallback({ type: 'message_chunk', text });
+                                }
+                            } catch (e) {}
+                        }
+                        const wrapUpResp = await wrapUpStream.response;
+                        finalResponseText = extractVisibleText(wrapUpResp) || wrapUpText || '';
+                    } catch (wrapErr) {
+                        console.warn('[Gemini] Wrap-up turn failed:', wrapErr.message);
+                    }
+                }
+
                 if (!finalResponseText.trim() && generatedDocLinks.length === 0 && generatedChartMarkers.length === 0) {
                     throw new Error('Empty visible response from Gemini');
                 }
