@@ -759,7 +759,7 @@ ${dynamicGlossary}`;
                     console.log(`[Nayaxa Debug] Serper API Key detected, queueing Serper task.`);
                     apiTasks.push(axios.post('https://google.serper.dev/search', { q: searchQuery, gl: "id", hl: "id" }, {
                         headers: { 'X-API-KEY': process.env.SERPER_API_KEY, 'Content-Type': 'application/json' },
-                        timeout: 5000
+                        timeout: 12000
                     }).then(res => {
                         console.log(`[Nayaxa Debug] Serper API response received. Results count: ${res.data?.organic?.length || 0}`);
                         return res.data?.organic?.slice(0, limit).map(r => ({
@@ -783,7 +783,7 @@ ${dynamicGlossary}`;
                         max_results: limit,
                         include_answer: true,
                         search_depth: 'basic'
-                    }, { timeout: 6000 })
+                    }, { timeout: 12000 })
                         .then(res => {
                             console.log(`[Nayaxa Debug] Tavily API response received. Results count: ${res.data?.results?.length || 0}`);
                             const items = res.data?.results?.map(r => ({
@@ -813,7 +813,7 @@ ${dynamicGlossary}`;
                     apiTasks.push(axios.get('https://api.search.brave.com/res/v1/web/search', {
                         params: { q: searchQuery, count: limit },
                         headers: { 'X-Subscription-Token': process.env.BRAVE_SEARCH_API_KEY, 'Accept': 'application/json' },
-                        timeout: 5000
+                        timeout: 12000
                     }).then(res => {
                         console.log(`[Nayaxa Debug] Brave Search API response received.`);
                         return res.data?.web?.results?.slice(0, limit).map(r => ({
@@ -837,7 +837,7 @@ ${dynamicGlossary}`;
                     if (process.env.SERPAPI_API_KEY) {
                         fallbackTasks.push(axios.get('https://serpapi.com/search.json', {
                             params: { q: searchQuery, engine: 'google', gl: 'id', hl: 'id', num: limit, api_key: process.env.SERPAPI_API_KEY },
-                            timeout: 5000
+                            timeout: 12000
                         }).then(res => res.data?.organic_results?.slice(0, limit).map(r => ({
                             source: 'Google (SerpApi)',
                             title: (r.title || '').trim(),
@@ -852,7 +852,7 @@ ${dynamicGlossary}`;
                         fallbackTasks.push(axios.get('https://api.hasdata.com/scrape/google/serp', {
                             params: { q: searchQuery, gl: 'id', hl: 'id' },
                             headers: { 'x-api-key': process.env.HASDATA_API_KEY },
-                            timeout: 6000
+                            timeout: 12000
                         }).then(res => res.data?.organicResults?.slice(0, limit).map(r => ({
                             source: 'Google (HasData)',
                             title: (r.title || '').trim(),
@@ -1115,14 +1115,14 @@ ${dynamicGlossary}`;
                     return text.slice(0, 1400);
                 };
                 try {
-                    const res = await axios.get(url, { headers: commonHeaders, timeout: 3000 });
+                    const res = await axios.get(url, { headers: commonHeaders, timeout: 6000 });
                     return extractBody(res.data);
                 } catch {
                     if (process.env.SCRAPEDO_API_KEY) {
                         try {
                             const sdRes = await axios.get('https://api.scrape.do', {
                                 params: { token: process.env.SCRAPEDO_API_KEY, url },
-                                timeout: 4500
+                                timeout: 8000
                             });
                             return extractBody(sdRes.data);
                         } catch {}
